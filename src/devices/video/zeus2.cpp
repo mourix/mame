@@ -1604,22 +1604,21 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	extra.dstAlpha = std::min<uint32_t>(m_state->m_renderRegs[0x0d], 0x100);
 	extra.texture_alpha = false;
 	extra.texture_rgb555 = false;
+	render_delegate callback(&zeus2_renderer::render_poly_8bit<zeus2_device::get_texel_8bit_4x2>, this);
 	switch (texmode & 0x3)
 	{
 	case 0:
-		extra.get_texel = m_state->get_texel_4bit_2x2;
+		callback = render_delegate(&zeus2_renderer::render_poly_8bit<zeus2_device::get_texel_4bit_2x2>, this);
 		extra.texwidth >>= 1;
 		break;
 	case 1:
-		extra.get_texel = m_state->get_texel_8bit_4x2;
 		break;
 	case 2:
 		// bit 7 selects a texture with embedded alpha; guess
 		if (texmode & 0x80)
 		{
-			extra.get_texel = m_state->get_texel_8bit_2x2_alpha;
+			callback = render_delegate(&zeus2_renderer::render_poly_8bit<zeus2_device::get_texel_8bit_2x2_alpha>, this);
 			extra.texture_alpha = true;
-			extra.get_alpha = m_state->get_alpha_8bit_2x2_alpha;
 		}
 		else
 		{
@@ -1628,11 +1627,11 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		break;
 	default:
 		m_state->logerror("unknown texel type");
-		extra.get_texel = m_state->get_texel_8bit_2x2;
+		callback = render_delegate(&zeus2_renderer::render_poly_8bit<zeus2_device::get_texel_8bit_2x2>, this);
 		break;
 	}
 
-	render_triangle_fan<4>(m_state->zeus_cliprect, render_delegate(&zeus2_renderer::render_poly_8bit, this), numverts, clipvert);
+	render_triangle_fan<4>(m_state->zeus_cliprect, callback, numverts, clipvert);
 }
 
 
@@ -1642,7 +1641,7 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 *************************************/
 
 // Blend srcColor into a frame buffer pixel and update depth; shared by the solid-fill and textured paths.
-static inline void zeus2_write_pixel(uint32_t &colorpix, int32_t &depthpix, rgb_t srcColor,
+static inline void ATTR_FORCE_INLINE zeus2_write_pixel(uint32_t &colorpix, int32_t &depthpix, rgb_t srcColor,
 	bool blend_enable, int32_t srcAlpha, int32_t dstAlpha, bool depth_write_enable, int32_t depthVal)
 {
 	if (blend_enable) {
@@ -1662,6 +1661,7 @@ static inline void zeus2_write_pixel(uint32_t &colorpix, int32_t &depthpix, rgb_
 		depthpix = depthVal; // Should limit to 24 bits
 }
 
+template <uint8_t (*GetTexel)(zeus2_device &, const uint32_t *, int, int, int)>
 void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, const zeus2_poly_extra_data& object, int threadid)
 {
 	int32_t curz = extent.param[0].start;
@@ -1719,28 +1719,29 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 			if (v0 < 0) v0 = 0;
 			int u1 = (u0 + 1);
 			int v1 = (v0 + 1);
+			rgb_t srcColor = solidColor;
+			bool draw = false;
 			if (object.solid_enable)
 			{
-				zeus2_write_pixel(colorptr[x], depthptr[x], solidColor, object.blend_enable,
-					srcAlpha, dstAlpha, depth_write_enable, curDepthVal);
+				draw = true;
 			}
 			else if (object.texture_rgb555)
 			{
 				// Rendering for textures with direct color
-				rgb_t srcColor = m_state->get_rgb555(*m_state, texbase, v0, u0, texwidth);
+				srcColor = m_state->get_rgb555(*m_state, texbase, v0, u0, texwidth);
 				colorptr[x] = srcColor;
 			}
 			else if (object.texture_alpha)
 			{
 				// Rendering for textures with embedded alpha
-				uint8_t texel0 = object.get_texel(*m_state, texbase, v0, u0, texwidth);
-				uint8_t texel1 = object.get_texel(*m_state, texbase, v0, u1, texwidth);
-				uint8_t texel2 = object.get_texel(*m_state, texbase, v1, u0, texwidth);
-				uint8_t texel3 = object.get_texel(*m_state, texbase, v1, u1, texwidth);
-				uint8_t alpha0 = object.get_alpha(*m_state, texbase, v0, u0, texwidth);
-				uint8_t alpha1 = object.get_alpha(*m_state, texbase, v0, u1, texwidth);
-				uint8_t alpha2 = object.get_alpha(*m_state, texbase, v1, u0, texwidth);
-				uint8_t alpha3 = object.get_alpha(*m_state, texbase, v1, u1, texwidth);
+				uint8_t texel0 = GetTexel(*m_state, texbase, v0, u0, texwidth);
+				uint8_t texel1 = GetTexel(*m_state, texbase, v0, u1, texwidth);
+				uint8_t texel2 = GetTexel(*m_state, texbase, v1, u0, texwidth);
+				uint8_t texel3 = GetTexel(*m_state, texbase, v1, u1, texwidth);
+				uint8_t alpha0 = zeus2_device::get_alpha_8bit_2x2_alpha(*m_state, texbase, v0, u0, texwidth);
+				uint8_t alpha1 = zeus2_device::get_alpha_8bit_2x2_alpha(*m_state, texbase, v0, u1, texwidth);
+				uint8_t alpha2 = zeus2_device::get_alpha_8bit_2x2_alpha(*m_state, texbase, v1, u0, texwidth);
+				uint8_t alpha3 = zeus2_device::get_alpha_8bit_2x2_alpha(*m_state, texbase, v1, u1, texwidth);
 				uint32_t uFactor = curu & 0xff;
 				uint32_t vFactor = curv & 0xff;
 				srcAlpha = ((alpha0 * (256 - uFactor) + alpha1 * (uFactor)) * (256 - vFactor) + (alpha2 * (256 - uFactor) + alpha3 * (uFactor)) * (vFactor)) >> 16;
@@ -1762,20 +1763,24 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 			}
 			else
 			{
-				uint8_t texel0 = object.get_texel(*m_state, texbase, v0, u0, texwidth);
-				uint8_t texel1 = object.get_texel(*m_state, texbase, v0, u1, texwidth);
-				uint8_t texel2 = object.get_texel(*m_state, texbase, v1, u0, texwidth);
-				uint8_t texel3 = object.get_texel(*m_state, texbase, v1, u1, texwidth);
+				uint8_t texel0 = GetTexel(*m_state, texbase, v0, u0, texwidth);
+				uint8_t texel1 = GetTexel(*m_state, texbase, v0, u1, texwidth);
+				uint8_t texel2 = GetTexel(*m_state, texbase, v1, u0, texwidth);
+				uint8_t texel3 = GetTexel(*m_state, texbase, v1, u1, texwidth);
 				if ((texel0 != transcolor) && (texel1 != transcolor) && (texel2 != transcolor) && (texel3 != transcolor))
 				{
 					uint32_t color0 = object.palbase[texel0];
 					uint32_t color1 = object.palbase[texel1];
 					uint32_t color2 = object.palbase[texel2];
 					uint32_t color3 = object.palbase[texel3];
-					rgb_t srcColor = rgbaint_t::bilinear_filter(color0, color1, color2, color3, curu, curv);
-					zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, object.blend_enable,
-						srcAlpha, dstAlpha, depth_write_enable, curDepthVal);
+					srcColor = rgbaint_t::bilinear_filter(color0, color1, color2, color3, curu, curv);
+					draw = true;
 				}
+			}
+			if (draw)
+			{
+				zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, object.blend_enable,
+					srcAlpha, dstAlpha, depth_write_enable, curDepthVal);
 			}
 		}
 		curz += dzdx;

@@ -57,9 +57,6 @@ struct zeus2_poly_extra_data
 	bool            depth_test_enable;
 	bool            depth_write_enable;
 	bool            depth_clear_enable;
-
-	uint8_t (*get_texel)(zeus2_device &state, const uint32_t *, int, int, int);
-	uint8_t (*get_alpha)(zeus2_device &state, const uint32_t *, int, int, int);
 };
 
 /*************************************
@@ -70,6 +67,7 @@ class zeus2_renderer : public poly_manager<float, zeus2_poly_extra_data, 4>
 public:
 	zeus2_renderer(zeus2_device *state);
 
+	template <uint8_t (*GetTexel)(zeus2_device &, const uint32_t *, int, int, int)>
 	void render_poly_8bit(int32_t scanline, const extent_t& extent, const zeus2_poly_extra_data& object, int threadid);
 
 	void zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdata, int logit);
