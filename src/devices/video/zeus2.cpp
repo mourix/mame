@@ -1366,6 +1366,23 @@ void zeus2_device::zeus2_draw_model(uint32_t baseaddr, uint16_t count, int logit
 	}
 }
 
+// the color key tests the tap nearest the sample, and other keyed taps are filled from the first tap
+// if the first is keyed too, texmode bit 4 clear fills them from the nearest; guess
+static inline bool zeus_apply_color_key(uint8_t &t0, uint8_t &t1, uint8_t &t2, uint8_t &t3,
+	int32_t curu, int32_t curv, uint16_t transcolor, bool shade)
+{
+	const bool ur = (curu & 0xff) >= 0x80, vr = (curv & 0xff) >= 0x80;
+	const uint8_t nearest = vr ? (ur ? t3 : t2) : (ur ? t1 : t0);
+	if (nearest == transcolor)
+		return false;
+	const uint8_t fill = (shade || t0 != transcolor) ? t0 : nearest;
+	if (t0 == transcolor) t0 = fill;
+	if (t1 == transcolor) t1 = fill;
+	if (t2 == transcolor) t2 = fill;
+	if (t3 == transcolor) t3 = fill;
+	return true;
+}
+
 // Apply the reg 0x66 scale and the model matrix; fScale is passed so the quad path computes it once.
 void zeus2_renderer::zeus2_transform_vertex(vertex_t &vert, float fScale, uint32_t texdata, int logit)
 {
@@ -1613,6 +1630,7 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	extra.solid_enable = ((texmode & 0x0c00) == 0x0c00);
 
 	extra.transcolor = (texmode & 0x180) ? 0 : 0x100;
+	extra.key_shade = (texmode & 0x10) != 0;
 	extra.texbase = m_state->WAVERAM_BLOCK0(m_state->zeus_texbase);
 	extra.palbase = m_palettes.last().data();
 	extra.zbuf_min = util::sext(m_state->m_renderRegs[0x15], 24) << zeus2_device::DEPTH_EXTRA_BITS;
@@ -1727,6 +1745,7 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 {
 	const uint32_t *texbase = object.texbase;
 	uint16_t transcolor = object.transcolor;
+	const bool keyed = (transcolor != 0x100);   // 0x100 matches no texel
 	int32_t srcAlpha = object.srcAlpha;
 	int32_t dstAlpha = object.dstAlpha;
 	bool depth_write_enable = object.depth_write_enable;
@@ -1792,9 +1811,10 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 			}
 			else if (object.texture_rgb555)
 			{
-				// Rendering for textures with direct color
+				// a keyed direct-color texture leaves texel 0x0000 transparent; guess
 				srcColor = m_state->get_rgb555(*m_state, texbase, v0, u0, texwidth);
-				colorptr[x] = srcColor;
+				if (!keyed || (uint32_t(srcColor) & 0xffffff) != 0)
+					colorptr[x] = srcColor;
 			}
 			else if (object.texture_alpha)
 			{
@@ -1829,7 +1849,7 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 			else if (object.point_sample)
 			{
 				const uint8_t texel = GetTexel(*m_state, texbase, v0, u0, texwidth);
-				draw = texel != transcolor;
+				draw = !keyed || texel != transcolor;
 				srcColor = object.palbase[texel];
 			}
 			else
@@ -1838,7 +1858,7 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 				uint8_t texel1 = GetTexel(*m_state, texbase, v0, u1, texwidth);
 				uint8_t texel2 = GetTexel(*m_state, texbase, v1, u0, texwidth);
 				uint8_t texel3 = GetTexel(*m_state, texbase, v1, u1, texwidth);
-				if ((texel0 != transcolor) && (texel1 != transcolor) && (texel2 != transcolor) && (texel3 != transcolor))
+				if (!keyed || zeus_apply_color_key(texel0, texel1, texel2, texel3, curu, curv, transcolor, object.key_shade))
 				{
 					uint32_t color0 = object.palbase[texel0];
 					uint32_t color1 = object.palbase[texel1];
