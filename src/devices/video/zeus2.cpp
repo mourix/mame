@@ -359,11 +359,12 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 			m_yScale = yScale;
 			int hor = ((m_zeusbase[0x34] & 0xffff) - (m_zeusbase[0x33] >> 16)) << m_yScale;
 			int ver = ((m_zeusbase[0x35] & 0xffff) + 1) << m_yScale;
-			int vtotal = (m_zeusbase[0x37] & 0xffff) << m_yScale;
-			int htotal = (m_zeusbase[0x34] >> 16) << m_yScale;
+			// both totals are held less one
+			int vtotal = ((m_zeusbase[0x37] & 0xffff) + 1) << m_yScale;
+			int htotal = ((m_zeusbase[0x34] >> 16) + 1) << m_yScale;
 			rectangle visarea(0, hor - 1, 0, ver - 1);
 			// Dot clock is the PLL's 100MHz VCO (video clock x3/2) over reg 0x31's divider, held less one
-			// Interlaced mode doubles both totals (2x*2y), so x4 to scan both fields in one std-res field time
+			// m_yScale doubles both totals here, so x4 keeps the field rate
 			const XTAL dotclk = ZEUS2_VIDEO_CLOCK * 3 / 2 / (((m_zeusbase[0x31] >> 16) & 0xff) + 1) * (m_yScale ? 4 : 1);
 			screen().configure(htotal, vtotal, visarea, attotime::from_ticks(htotal * vtotal, dotclk));
 			zeus_cliprect = visarea;
