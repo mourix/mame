@@ -81,7 +81,6 @@ TIMER_CALLBACK_MEMBER(zeus2_device::vsync_start)
 
 TIMER_CALLBACK_MEMBER(zeus2_device::int_timer_callback)
 {
-	//m_maincpu->set_input_line(2, ASSERT_LINE);
 	m_irq(ASSERT_LINE);
 }
 
@@ -99,9 +98,6 @@ void zeus2_device::device_start()
 
 	/* initialize polygon engine */
 	poly = std::make_unique<zeus2_renderer>(this);
-
-	/* we need to cleanup on exit */
-	//machine().add_notifier(MACHINE_NOTIFY_EXIT, machine_notify_delegate(&zeus2_device::exit_handler2, this));
 
 	int_timer = timer_alloc(FUNC(zeus2_device::int_timer_callback), this);
 	vsync_start_timer = timer_alloc(FUNC(zeus2_device::vsync_start), this);
@@ -128,17 +124,12 @@ void zeus2_device::device_start()
 	save_pointer(NAME(m_frameColor), WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2);
 	save_pointer(NAME(m_frameDepth), WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2);
 	save_item(NAME(m_pal_table));
-	// m_ucode
 	save_item(NAME(m_interpFactor));
 	save_item(NAME(m_curUCodeSrc));
 	save_item(NAME(m_curPalTableSrc));
 	save_item(NAME(m_texmodeReg));
 	// int_timer
 	// vsync_start_timer
-	// yoffs
-	// texel_width
-	// zbase
-//  save_item(NAME(m_system));
 	save_item(NAME(zeus_fifo));
 	save_item(NAME(zeus_fifo_words));
 	save_item(NAME(m_fill_color));
@@ -154,11 +145,7 @@ void zeus2_device::device_reset()
 	m_curUCodeSrc = 0;
 	m_curPalTableSrc = 0;
 	m_palSize = 0;
-	zbase = 32.0f;
 	m_yScale = 0;
-	yoffs = 0x1dc000;
-	//yoffs = 0x00040000;
-	texel_width = 256;
 	zeus_fifo_words = 0;
 	m_fill_color = 0;
 	m_fill_depth = 0xffffff;
@@ -194,40 +181,6 @@ void zeus2_device::device_stop()
 		myfile.write((char *)m_waveram.get(), WAVERAM0_WIDTH * WAVERAM0_HEIGHT * 2 * sizeof(uint32_t));
 	myfile.close();
 #endif
-
-#if TRACK_REG_USAGE
-{
-	reg_info *info;
-	int regnum;
-
-	for (regnum = 0; regnum < 0x80; regnum++)
-	{
-		printf("Register %02X\n", regnum);
-		if (regread_count[regnum] == 0)
-			printf("\tNever read\n");
-		else
-			printf("\tRead %d times\n", regread_count[regnum]);
-
-		if (regwrite_count[regnum] == 0)
-			printf("\tNever written\n");
-		else
-		{
-			printf("\tWritten %d times\n", regwrite_count[regnum]);
-			for (info = regdata[regnum]; info != nullptr; info = info->next)
-				printf("\t%08X\n", info->value);
-		}
-	}
-
-	for (regnum = 0; regnum < 0x100; regnum++)
-		if (subregwrite_count[regnum] != 0)
-		{
-			printf("Sub-Register %02X (%d writes)\n", regnum, subregwrite_count[regnum]);
-			for (info = subregdata[regnum]; info != nullptr; info = info->next)
-				printf("\t%08X\n", info->value);
-		}
-}
-#endif
-
 }
 
 
@@ -244,60 +197,12 @@ uint32_t zeus2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap
 	if (!(m_zeusbase[0x10] & 0x20))
 		return 0;
 
-	int x, y;
-
 	poly->wait("SCREEN_UPDATE");
 
-	//if (machine().input().code_pressed(KEYCODE_DOWN)) { zbase += machine().input().code_pressed(KEYCODE_LSHIFT) ? 0x10 : 1; popmessage("Zbase = %f", (double)zbase); }
-	//if (machine().input().code_pressed(KEYCODE_UP)) { zbase -= machine().input().code_pressed(KEYCODE_LSHIFT) ? 0x10 : 1; popmessage("Zbase = %f", (double)zbase); }
-
-	//if (!machine().input().code_pressed(KEYCODE_W))
-	if (1)
+	for (int y = cliprect.top(); y <= cliprect.bottom(); y++)
 	{
-		/* normal update case */
-		for (y = cliprect.top(); y <= cliprect.bottom(); y++)
-		{
-			uint32_t *colorptr = &m_frameColor[frame_addr_from_xy(0, y, false)];
-			std::copy(colorptr + cliprect.left(), colorptr + cliprect.right() + 1, &bitmap.pix(y, cliprect.left()));
-		}
-	}
-	else
-	{
-		/* waveram drawing case */
-		const uint32_t *base;
-
-		if (machine().input().code_pressed(KEYCODE_DOWN)) yoffs += machine().input().code_pressed(KEYCODE_LSHIFT) ? 0x1000 : 40;
-		if (machine().input().code_pressed(KEYCODE_UP)) yoffs -= machine().input().code_pressed(KEYCODE_LSHIFT) ? 0x1000 : 40;
-		if (machine().input().code_pressed(KEYCODE_LEFT) && texel_width > 4) { texel_width >>= 1; while (machine().input().code_pressed(KEYCODE_LEFT)) ; }
-		if (machine().input().code_pressed(KEYCODE_RIGHT) && texel_width < 512) { texel_width <<= 1; while (machine().input().code_pressed(KEYCODE_RIGHT)) ; }
-
-		if (yoffs < 0) yoffs = 0;
-		if (1) {
-			//base = waveram0_ptr_from_expanded_addr(yoffs << 8);
-			//base = waveram0_ptr_from_expanded_addr(yoffs);
-			base = WAVERAM_BLOCK0(yoffs);
-		}
-		else
-			base = &m_frameColor[yoffs << 6];
-
-		int xoffs = screen.visible_area().left();
-		for (y = cliprect.top(); y <= cliprect.bottom(); y++)
-		{
-			uint32_t *const dest = &bitmap.pix(y);
-			for (x = cliprect.left(); x <= cliprect.right(); x++)
-			{
-				if (1)
-				{
-					uint8_t tex = get_texel_8bit_4x2(*this, base, y, x, texel_width);
-					dest[x] = (tex << 16) | (tex << 8) | tex;
-				}
-				else
-				{
-					dest[x] = base[((y * WAVERAM1_WIDTH)) + x - xoffs];
-				}
-			}
-		}
-		popmessage("offs = %06X base = %08X", yoffs, base);
+		uint32_t *colorptr = &m_frameColor[frame_addr_from_xy(0, y, false)];
+		std::copy(colorptr + cliprect.left(), colorptr + cliprect.right() + 1, &bitmap.pix(y, cliprect.left()));
 	}
 
 	return 0;
@@ -319,9 +224,6 @@ uint32_t zeus2_device::zeus2_r(offs_t offset)
 		);
 	logit &= LOG_REGS;
 	uint32_t result = m_zeusbase[offset];
-#if TRACK_REG_USAGE
-	regread_count[offset]++;
-#endif
 
 	switch (offset)
 	{
@@ -410,29 +312,6 @@ void zeus2_device::zeus2_register32_w(offs_t offset, uint32_t data, int logit)
 {
 	uint32_t oldval = m_zeusbase[offset];
 
-#if TRACK_REG_USAGE
-regwrite_count[offset]++;
-if (regdata_count[offset] < 256)
-{
-	reg_info **tailptr;
-
-	for (tailptr = &regdata[offset]; *tailptr != nullptr; tailptr = &(*tailptr)->next)
-		if ((*tailptr)->value == data)
-			break;
-	if (*tailptr == nullptr)
-	{
-		*tailptr = alloc_or_die(reg_info);
-		(*tailptr)->next = nullptr;
-		(*tailptr)->value = data;
-		regdata_count[offset]++;
-	}
-}
-#endif
-
-	/* writes to register $CC need to force a partial update */
-//  if ((offset & ~1) == 0xcc)
-//      screen().update_partial(screen().vpos());
-
 	/* always write to low word? */
 	m_zeusbase[offset] = data;
 
@@ -482,7 +361,6 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 			int ver = ((m_zeusbase[0x35] & 0xffff) + 1) << m_yScale;
 			int vtotal = (m_zeusbase[0x37] & 0xffff) << m_yScale;
 			int htotal = (m_zeusbase[0x34] >> 16) << m_yScale;
-			//rectangle visarea((m_zeusbase[0x33] >> 16) << m_yScale, htotal - 1, 0, (m_zeusbase[0x35] & 0xffff) << m_yScale);
 			rectangle visarea(0, hor - 1, 0, ver - 1);
 			// Dot clock is the PLL's 100MHz VCO (video clock x3/2) over reg 0x31's divider, held less one
 			// Interlaced mode doubles both totals (2x*2y), so x4 to scan both fields in one std-res field time
@@ -610,14 +488,11 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 				break;
 			case 1:
 				// Special mode register write
-				//if (logit)
-				logerror("\t-- Special Mode Write: [4e]: %08X [40]: %08X [41]: %08x [48]: %08x [49]: %08x\n", code, m_zeusbase[0x4e], m_zeusbase[0x40], m_zeusbase[0x41], m_zeusbase[0x48], m_zeusbase[0x49]);
+				logerror("\t-- Special Mode Write: [4e]: %08X [40]: %08X [41]: %08x [48]: %08x [49]: %08x\n", m_zeusbase[0x4e], m_zeusbase[0x40], m_zeusbase[0x41], m_zeusbase[0x48], m_zeusbase[0x49]);
 				break;
 			case 2:
 			{
 				/* Read waveram0 */
-				//if ((m_zeusbase[0x4e] & 0x20))
-				//{
 				const uint32_t *src = waveram0_ptr_from_expanded_addr(m_zeusbase[0x41]);
 				m_zeusbase[0x48] = WAVERAM_READ32(src, 0);
 				m_zeusbase[0x49] = WAVERAM_READ32(src, 1);
@@ -628,7 +503,6 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 					m_zeusbase[0x41] += (m_zeusbase[0x41] & 0x400) << 6;
 					m_zeusbase[0x41] &= ~0xfc00;
 				}
-				//}
 			}
 			break;
 			case 4:
@@ -636,29 +510,22 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 				// Load pal table from RGB555
 				if (logit)
 					logerror("\t-- pal table rgb555 load: control: %08X addr: %08X", m_zeusbase[0x40], m_zeusbase[0x41]);
-				// blocknum = (addr % WAVERAM0_WIDTH) + ((addr >> 16) % WAVERAM0_HEIGHT) * WAVERAM0_WIDTH;
 				m_curPalTableSrc = (m_zeusbase[0x41] % WAVERAM0_WIDTH) + ((m_zeusbase[0x41] >> 16) % WAVERAM0_HEIGHT) * WAVERAM0_WIDTH;
 				uint32_t *dataPtr = waveram0_ptr_from_expanded_addr(m_zeusbase[0x41]);
-				load_pal_table(dataPtr, m_zeusbase[0x40], 0, logit);
+				load_pal_table(dataPtr, m_zeusbase[0x40], logit);
 			}
 			break;
 			case 5:
 			{
-				//if (m_zeusbase[0x41] == 0x266) {
-				//  logit = 1;
-				//  log_fifo = 1;
-				//}
 				// Zeus microcode burst from waveram
 				if (logit)
 					logerror("\t-- ucode load: control: %08X addr: %08X", m_zeusbase[0x40], m_zeusbase[0x41]);
-				// Load ucode from waveram
-				uint32_t *dataPtr = waveram0_ptr_from_expanded_addr(m_zeusbase[0x41]);
-				load_ucode(dataPtr, m_zeusbase[0x40], logit);
 				if (((m_zeusbase[0x40] >> 24) & 0xff) >= 0xc0) {
 					// Light table load
 					if (logit) logerror("\t-- light table loaded");
 				}
 				else {
+					// the microcode is not executed, its address tells which routine it is
 					m_curUCodeSrc = m_zeusbase[0x41];
 					m_useZOffset = false;
 					// Zeus Quad Size
@@ -764,7 +631,7 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 
 					}
 				}
-				if (1 && logit) {
+				if (logit) {
 					uint32_t *wavePtr = waveram0_ptr_from_expanded_addr(m_zeusbase[0x41]);
 					uint32_t waveData;
 					int size = m_zeusbase[0x40] & 0xff;
@@ -783,16 +650,11 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 							logerror(" %08X", waveData);
 						}
 						wavePtr += 2;
-						if (0 && (i + 1) % 16 == 0)
-							logerror("\n");
 					}
 				}
 			}
 			break;
-			//case 6: {
-			//  // Zeus model fifo burst from waveram
-			//}
-			//break;
+			// 6: model FIFO burst from waveram
 			case 9:
 			{
 				// Waveram Write
@@ -813,7 +675,6 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 			break;
 			default:
 			{
-				//if (logit)
 				logerror("\t-- unknown code (%d): [4e]: %08X [40]: %08X [41]: %08x [48]: %08x [49]: %08x\n", code, m_zeusbase[0x4e], m_zeusbase[0x40], m_zeusbase[0x41], m_zeusbase[0x48], m_zeusbase[0x49]);
 			}
 			break;
@@ -1016,57 +877,21 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 /*************************************
 *  Load pal table from waveram
 *************************************/
-void zeus2_device::load_pal_table(void *wavePtr, uint32_t ctrl, int type, int logit)
+void zeus2_device::load_pal_table(const uint32_t *wavePtr, uint32_t ctrl, int logit)
 {
-	int count = ctrl & 0xffff;
-	m_palSize = (count + 1) * 4;
-	uint32_t addr = (ctrl >> 24) << 1;
-	uint32_t *tablePtr = &m_pal_table[addr];
-	if (type == 0) {
-		// Convert from RGB555
-		uint16_t *src = (uint16_t*)wavePtr;
-		for (int i = 0; i <= count; ++i) {
-			*tablePtr++ = conv_rgb555_to_rgb32(*src++);
-			*tablePtr++ = conv_rgb555_to_rgb32(*src++);
-			*tablePtr++ = conv_rgb555_to_rgb32(*src++);
-			*tablePtr++ = conv_rgb555_to_rgb32(*src++);
-		}
-	}
-	else {
-		// Raw Copy
-		uint32_t *src = (uint32_t*)wavePtr;
-		for (int i = 0; i <= count; ++i) {
-			*tablePtr++ = *src++;
-			*tablePtr++ = *src++;
-		}
-	}
+	m_palSize = ((ctrl & 0xffff) + 1) * 4;
+	uint32_t const addr = (ctrl >> 24) << 1;
+	uint32_t const end = std::min<uint32_t>(addr + m_palSize, std::size(m_pal_table));
+	for (uint32_t i = addr; i < end; i++)
+		m_pal_table[i] = conv_rgb555_to_rgb32(WAVERAM_READ16(wavePtr, i - addr));
 	poly->update_palette();
 	if (logit) {
 		logerror("\ntable: ");
-		tablePtr = &m_pal_table[addr];
-		for (int i = 0; i < (count+1)*4; ++i) {
-			logerror(" %08X", *tablePtr++);
-			if (0 && (i + 1) % 16 == 0)
-				logerror("\n");
-		}
+		for (uint32_t i = addr; i < end; i++)
+			logerror(" %08X", m_pal_table[i]);
 		logerror("\n");
 	}
 }
-/*************************************
-*  Load microcode from waveram
-*************************************/
-void zeus2_device::load_ucode(void *wavePtr, uint32_t ctrl, int logit)
-{
-	int count = ctrl & 0xffff;
-	uint32_t addr = (ctrl >> 24) << 1;
-	uint32_t *src = (uint32_t*)wavePtr;
-	uint32_t *tablePtr = &m_ucode[addr];
-	for (int i = 0; i <= count; ++i) {
-		*tablePtr++ = *src++;
-		*tablePtr++ = *src++;
-	}
-}
-
 /*************************************
  *
  *  Process the FIFO
@@ -1075,24 +900,6 @@ void zeus2_device::load_ucode(void *wavePtr, uint32_t ctrl, int logit)
 
 void zeus2_device::zeus2_pointer_write(uint8_t which, uint32_t value, int logit)
 {
-#if TRACK_REG_USAGE
-subregwrite_count[which]++;
-if (subregdata_count[which] < 256)
-{
-	reg_info **tailptr;
-
-	for (tailptr = &subregdata[which]; *tailptr != nullptr; tailptr = &(*tailptr)->next)
-		if ((*tailptr)->value == value)
-			break;
-	if (*tailptr == nullptr)
-	{
-		*tailptr = alloc_or_die(reg_info);
-		(*tailptr)->next = nullptr;
-		(*tailptr)->value = value;
-		subregdata_count[which]++;
-	}
-}
-#endif
 	// overlapping polygons are drawn in order only within one render window
 	if ((which == 0x03 || which == 0x04) && value != m_renderRegs[which])
 		poly->wait("RENDER_WINDOW");
@@ -1145,13 +952,12 @@ if (subregdata_count[which] < 256)
 
 		case 0x08:
 			{
-				//int blockNum = ((m_renderRegs[0x9] >> 16) * 1024 + (m_renderRegs[0x9] & 0xffff));
 				int blockNum = m_renderRegs[0x9];
-				void *dataPtr = (void *)(&m_waveram[blockNum * 2]);
+				const uint32_t *dataPtr = WAVERAM_BLOCK0(blockNum);
 				if (logit)
 					logerror("\t(R%02X) = %06x PAL Control Load Table Byte Addr = %08X", which, value, blockNum * 8);
 				m_curPalTableSrc = m_renderRegs[0x9];
-				load_pal_table(dataPtr, m_renderRegs[0x8], 0, logit);
+				load_pal_table(dataPtr, m_renderRegs[0x8], logit);
 			}
 			break;
 
@@ -1188,7 +994,6 @@ if (subregdata_count[which] < 256)
 			break;
 
 		case 0x15:
-			//m_zbufmin = value & 0xffffff;
 			if (logit) logerror("\t(R%02X) = %06X ZBuf Min", which, value);
 			break;
 
@@ -1206,19 +1011,6 @@ if (subregdata_count[which] < 256)
 		default:
 			if (logit) logerror("\t(R%02X) = %06x", which, value);
 			break;
-
-
-#if 0
-		case 0x0c:
-		case 0x0d:
-			// These seem to have something to do with blending.
-			// There are fairly unique 0x0C,0x0D pairs for various things:
-			// Car reflection on initial screen: 0x40, 0x00
-			// Additively-blended "flares": 0xFA, 0xFF
-			// Car windshields (and drivers, apparently): 0x82, 0x7D
-			// Other minor things: 0xA4, 0x100
-			break;
-#endif
 	}
 }
 
@@ -1387,7 +1179,6 @@ bool zeus2_device::zeus2_fifo_process(const uint32_t *data, int numwords)
 			// Need to figure how the 0x40 gets there
 			m_zeusbase[0x5e] = (data[0] << 16) | 0x40;
 			m_zeusbase[0x51] = data[1];
-			//zeus2_draw_model(data[1], data[0] & 0xff, log_fifo);
 			break;
 
 		/* 0x31: sync pipeline? (thegrid) */
@@ -1437,12 +1228,9 @@ bool zeus2_device::zeus2_fifo_process(const uint32_t *data, int numwords)
 			break;
 
 		default:
-			if (1 || data[0] != 0x2c0)
-			{
-				printf("Unknown command %08X\n", data[0]);
-				if (log_fifo)
-					log_fifo_command(data, numwords, "\n");
-			}
+			logerror("Unknown command %08X\n", data[0]);
+			if (log_fifo)
+				log_fifo_command(data, numwords, "\n");
 			break;
 	}
 	return true;
@@ -1456,7 +1244,6 @@ void zeus2_device::zeus2_draw_model(uint32_t baseaddr, uint16_t count, int logit
 {
 	uint32_t databuffer[512];
 	int databufcount = 0;
-	int model_done = false;
 	uint32_t texdata = 0;
 
 	if (logit)
@@ -1465,7 +1252,7 @@ void zeus2_device::zeus2_draw_model(uint32_t baseaddr, uint16_t count, int logit
 	if (count > 0xc800)
 		fatalerror("Extreme count\n");
 
-	while (baseaddr != 0 && !model_done)
+	while (baseaddr != 0)
 	{
 		const uint32_t *base = waveram0_ptr_from_expanded_addr(baseaddr);
 		int curoffs;
@@ -1618,22 +1405,6 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 		m_state->logerror("\n");
 #endif
 	}
-	//if (machine().input().code_pressed(KEYCODE_Q) && (m_state->m_renderRegs[0x5] != 0x1fdf00)) return;
-	//if (machine().input().code_pressed(KEYCODE_E) && (m_state->m_renderRegs[0x5] != 0x07f540)) return;
-	//if (machine().input().code_pressed(KEYCODE_R) && (m_state->m_renderRegs[0x5] != 0x081580)) return;
-	//if (machine().input().code_pressed(KEYCODE_T) && (m_state->m_renderRegs[0x5] != 0x14db00)) return;
-	//if (machine().input().code_pressed(KEYCODE_Y) && (m_state->m_renderRegs[0x5] != 0x14d880)) return;
-	//if (machine().input().code_pressed(KEYCODE_Q) && (texdata & 0xffff) == 0x119) return;
-	//if (machine().input().code_pressed(KEYCODE_E) && (texdata & 0xffff) == 0x01d) return;
-	//if (machine().input().code_pressed(KEYCODE_R) && (texdata & 0xffff) == 0x11d) return;
-	//if (machine().input().code_pressed(KEYCODE_T) && (texdata & 0xffff) == 0x05d) return;
-	//if (machine().input().code_pressed(KEYCODE_Y) && (texdata & 0xffff) == 0x0dd) return;
-	//if (machine().input().code_pressed(KEYCODE_U) && (texdata & 0xffff) == 0x119) return;
-	//if (machine().input().code_pressed(KEYCODE_I) && (texdata & 0xffff) == 0x119) return;
-	//if (machine().input().code_pressed(KEYCODE_O) && (texdata & 0xffff) == 0x119) return;
-	//if (machine().input().code_pressed(KEYCODE_L) && (texdata & 0x100)) return;
-	//if (m_state->m_texmodeReg != 0x9b) return;
-
 	// PZr = (PZ * M22) + (PY * M21) + (PX * M20) + 0
 	// AZp = (AZ * M22) + (AY * M21) + (AX * M20) + TZ
 	// AYp = (AZ * M12) + (AY * M11) + (AX * M10) + TY
@@ -1641,7 +1412,7 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 
 	/* extract raw x,y,z */
 	if (m_state->m_atlantis) {
-			// Atlantis quad 14
+		// Atlantis quad 14
 		texdata = databuffer[1];
 		vert[0].x = (int16_t)databuffer[2];
 		vert[0].y = (int16_t)databuffer[3];
@@ -1668,7 +1439,6 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 		vert[3].p[2] = ((databuffer[9] >> 24) & 0xff);
 	}
 	else {
-		//printf("R40: %06X\n", m_state->m_renderRegs[0x40]);
 		vert[0].x = (int16_t)databuffer[2];
 		vert[0].y = (int16_t)databuffer[3];
 		vert[0].p[0] = (int16_t)databuffer[6];
@@ -1693,24 +1463,6 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 		vert[3].p[1] = (databuffer[5] >> 10) & 0x3ff;
 		vert[3].p[2] = (databuffer[5] >> 20) & 0x3ff;
 	}
-	int unknown[8];
-	float unknownFloat[4];
-	if (m_state->zeus_quad_size == 14) {
-		// buffer 10-13 ???? 00000000 1FF7FC00 00000000 1FF7FC00 -- mwskinsa quad 14
-		/* 10:13 16 bit coordinates */
-		unknown[0] = (int16_t)databuffer[10];
-		unknown[1] = (int16_t)(databuffer[10] >> 16);
-		unknown[2] = (int16_t)databuffer[11];
-		unknown[3] = (int16_t)(databuffer[11] >> 16);
-		unknown[4] = (int16_t)databuffer[12];
-		unknown[5] = (int16_t)(databuffer[12] >> 16);
-		unknown[6] = (int16_t)databuffer[13];
-		unknown[7] = (int16_t)(databuffer[13] >> 16);
-		unknownFloat[0] = m_state->convert_float(databuffer[10]);
-		unknownFloat[1] = m_state->convert_float(databuffer[11]);
-		unknownFloat[2] = m_state->convert_float(databuffer[12]);
-		unknownFloat[3] = m_state->convert_float(databuffer[13]);
-	}
 
 	int intScale = m_state->m_zeusbase[0x66] - 0x8e;
 	float fScale = pow(2.0f, intScale);
@@ -1720,15 +1472,12 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 	{
 		zeus2_transform_vertex(vert[i], fScale, texdata, logit && i == 0);
 
-		//vert[i].p[1] += ((texdata >> 8) & 0x1) ? 1.0f : 0.0f;
 		vert[i].p[1] *= uvScale;
 		vert[i].p[2] *= uvScale;
 		vert[i].p[2] += (texdata >> 16);
 		vert[i].p[1] *= 256.0f;
 		vert[i].p[2] *= 256.0f;
 		vert[i].p[3] = 0.0f;
-
-
 
 		if (LOG_VERTEX && logit)
 		{
@@ -1737,12 +1486,6 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 				int(vert[i].p[1] / 256.0f), int(vert[i].p[2] / 256.0f));
 		}
 	}
-	if (0 && LOG_VERTEX && logit && m_state->zeus_quad_size == 14) {
-		m_state->logerror("unknown: int16: %d %d %d %d %d %d %d %d float: %f %f %f %f\n",
-			unknown[0], unknown[1], unknown[2], unknown[3], unknown[4], unknown[5], unknown[6], unknown[7],
-			unknownFloat[0], unknownFloat[1], unknownFloat[2], unknownFloat[3]);
-	}
-
 	zeus2_render_poly(vert, 4, texdata, logit);
 }
 
@@ -1783,8 +1526,7 @@ void zeus2_renderer::zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t
 
 void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t texdata, int logit)
 {
-	// Near-plane clip straddling quads instead of rejecting them (which dropped the nearest
-	// crusnexo road segment), matching the Zeus 1 renderer.
+	// clip polygons that straddle the near plane
 	float clipVal = reinterpret_cast<float&>(m_state->m_zeusbase[0x78]);
 	vertex_t clipvert[8];
 	numverts = zclip_if_less<4>(numverts, vert, clipvert, clipVal);
@@ -1800,7 +1542,6 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	float oozBase = 1 << m_state->m_zeusbase[0x6c];
 	for (int i = 0; i < numverts; i++)
 	{
-		// Clamp to zero if negative
 		if (clipvert[i].p[0] < 0)
 			clipvert[i].p[0] = 0.0f;
 
@@ -1824,42 +1565,34 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		if (LOG_VERTEX && logit)
 			m_state->logerror("\t\t\tTranslated=(%f,%f, %f) scale = %f\n", clipvert[i].x, clipvert[i].y, clipvert[i].p[0], ooz);
 	}
-	// Slow HSR
-	// ((AYs - BYs) * (BXs - CXs)) - ((AXs - BXs) * (BYs - CYs))
-	if (1)
-	{
-		float slowHSR = ((clipvert[0].y - clipvert[1].y) * (clipvert[1].x - clipvert[2].x) - (clipvert[0].x - clipvert[1].x) * (clipvert[1].y - clipvert[2].y));
-		if (slowHSR >= 0)
-			return;
-	}
+	// cull back faces by their projected winding
+	float const slowHSR = ((clipvert[0].y - clipvert[1].y) * (clipvert[1].x - clipvert[2].x) - (clipvert[0].x - clipvert[1].x) * (clipvert[1].y - clipvert[2].y));
+	if (slowHSR >= 0)
+		return;
 
 	zeus2_poly_extra_data& extra = this->object_data().next();
 
-	extra.ucode_src = m_state->m_curUCodeSrc;
-	extra.tex_src = m_state->zeus_texbase;
 	extra.frame_base = m_state->frame_addr_from_xy(0, 0, true);
 	extra.frame_shift = m_state->frame_row_shift();
 	int texmode = texdata & 0xffff;
 	extra.texwidth = 0x20 << ((texmode >> 2) & 3);
-	// Solid fill takes its color from render reg 0x06.  Host reg 0x00 is Zeus 1's source and
-	// reads back as STATUS0 here, so the fill was always black.
 	extra.solidcolor = m_state->m_renderRegs[0x06] & 0x7fff;
-	// Flat solid-color fill: texmode bits 10-11 both set (same as Zeus 1)
+	// texmode bits 10-11 both set select a solid fill
 	extra.solid_enable = ((texmode & 0x0c00) == 0x0c00);
+
 	extra.transcolor = (texmode & 0x180) ? 0 : 0x100;
 	extra.texbase = m_state->WAVERAM_BLOCK0(m_state->zeus_texbase);
 	extra.palbase = m_palettes.last().data();
-	extra.depth_min_enable = true;// (m_state->m_renderRegs[0x14] & 0x008000);
 	extra.zbuf_min = util::sext(m_state->m_renderRegs[0x15], 24);
 	extra.depth_test_enable = !(m_state->m_renderRegs[0x14] & 0x000020);
-	//extra.depth_test_enable &= !(m_state->m_renderRegs[0x14] & 0x008000);
 	extra.depth_write_enable = !(m_state->m_renderRegs[0x14] & 0x001000);
 	extra.depth_clear_enable = (m_state->m_renderRegs[0x14] & 0x000c00);
-	// 021e0e = blend, gated on type 2 here but not by the game.  Otherwise bit 17 turns the pixel
-	// ALU on and the second byte picks the destination factor, 0x02 taking it from reg 0x0d.
+	// reg 0x40 bit 17 turns the pixel ALU on
+	// bits 8-15 pick the destination factor, 0x02 for reg 0x0d
+	// 0x021e0e blends by the texel's alpha, which only texture type 2 has; guess
 	extra.blend_enable = ((m_state->m_renderRegs[0x40] & 0x02ff00) == 0x020200 || (m_state->m_renderRegs[0x40] == 0x021e0e && (texmode & 0x3) == 2));
-	// The low byte picks the source factor: 0x02 scales it by reg 0x0c, 0x04 takes it at unity.
-	// Clamp translucency (1.8 fixed, 0x100=1.0) to 0x100: scale8() takes a uint8_t, so >=0x100 would truncate to near-black.
+	// bits 0-7 pick what scales the texel, 0x02 for reg 0x0c and 0x04 for unity
+	// regs 0x0c and 0x0d are 1.8 fixed point, clamped to 0x100 for scale8()
 	extra.srcAlpha = ((m_state->m_renderRegs[0x40] & 0xff) == 0x04) ? 0x100 : std::min<uint32_t>(m_state->m_renderRegs[0x0c], 0x100);
 	extra.dstAlpha = std::min<uint32_t>(m_state->m_renderRegs[0x0d], 0x100);
 	extra.texture_alpha = false;
@@ -1874,10 +1607,9 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		extra.get_texel = m_state->get_texel_8bit_4x2;
 		break;
 	case 2:
-		// Seems to select texture with embedded alpha
+		// bit 7 selects a texture with embedded alpha; guess
 		if (texmode & 0x80)
 		{
-			// Texel , Alpha
 			extra.get_texel = m_state->get_texel_8bit_2x2_alpha;
 			extra.texture_alpha = true;
 			extra.get_alpha = m_state->get_alpha_8bit_2x2_alpha;
@@ -1953,17 +1685,12 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 	{
 		if (object.depth_clear_enable)
 		{
-			//curDepthVal = object.zbuf_min;
 			curDepthVal = 0xffffff;
-		}
-		else if (object.depth_min_enable)
-		{
-			// Render reg 0x15 is a floor on the depth value, not a per-object bias
-			curDepthVal = std::max(curz, object.zbuf_min);
 		}
 		else
 		{
-			curDepthVal = curz;
+			// Render reg 0x15 is a floor on the depth value, not a per-object bias
+			curDepthVal = std::max(curz, object.zbuf_min);
 		}
 		if (curDepthVal < 0)
 			curDepthVal = 0;
@@ -1999,70 +1726,40 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 			else if (object.texture_alpha)
 			{
 				// Rendering for textures with embedded alpha
-				// To bilinear filter or not to bilinear filter
-				if (0)
+				uint8_t texel0 = object.get_texel(*m_state, texbase, v0, u0, texwidth);
+				uint8_t texel1 = object.get_texel(*m_state, texbase, v0, u1, texwidth);
+				uint8_t texel2 = object.get_texel(*m_state, texbase, v1, u0, texwidth);
+				uint8_t texel3 = object.get_texel(*m_state, texbase, v1, u1, texwidth);
+				uint8_t alpha0 = object.get_alpha(*m_state, texbase, v0, u0, texwidth);
+				uint8_t alpha1 = object.get_alpha(*m_state, texbase, v0, u1, texwidth);
+				uint8_t alpha2 = object.get_alpha(*m_state, texbase, v1, u0, texwidth);
+				uint8_t alpha3 = object.get_alpha(*m_state, texbase, v1, u1, texwidth);
+				uint32_t uFactor = curu & 0xff;
+				uint32_t vFactor = curv & 0xff;
+				srcAlpha = ((alpha0 * (256 - uFactor) + alpha1 * (uFactor)) * (256 - vFactor) + (alpha2 * (256 - uFactor) + alpha3 * (uFactor)) * (vFactor)) >> 16;
+				if (srcAlpha != 0)
 				{
-					// Add rounding
-					u0 += (curu >> 7) & 1;
-					v0 += (curv >> 7) & 1;
-					uint8_t texel0 = object.get_texel(*m_state, texbase, v0, u0, texwidth);
-					srcAlpha = object.get_alpha(*m_state, texbase, v0, u0, texwidth);
-					if (srcAlpha != 0)
-					{
-						rgb_t srcColor = object.palbase[texel0];
-						rgb_t dstColor = colorptr[x];
-						dstAlpha = 0xff - srcAlpha;
-						srcColor.scale8(srcAlpha);
-						srcColor += dstColor.scale8(dstAlpha);
-						colorptr[x] = srcColor;
-						if (depth_write_enable)
-							depthptr[x] = curDepthVal; // Should limit to 24 bits
-					}
-				}
-				else
-				{
-					uint8_t texel0 = object.get_texel(*m_state, texbase, v0, u0, texwidth);
-					uint8_t texel1 = object.get_texel(*m_state, texbase, v0, u1, texwidth);
-					uint8_t texel2 = object.get_texel(*m_state, texbase, v1, u0, texwidth);
-					uint8_t texel3 = object.get_texel(*m_state, texbase, v1, u1, texwidth);
-					uint8_t alpha0 = object.get_alpha(*m_state, texbase, v0, u0, texwidth);
-					uint8_t alpha1 = object.get_alpha(*m_state, texbase, v0, u1, texwidth);
-					uint8_t alpha2 = object.get_alpha(*m_state, texbase, v1, u0, texwidth);
-					uint8_t alpha3 = object.get_alpha(*m_state, texbase, v1, u1, texwidth);
-					if (1)
-					{
-						// Calculate source alpha
-						//srcAlpha = ((uint32_t)alpha0 + (uint32_t)alpha1 + (uint32_t)alpha2 + (uint32_t)alpha3) >> 2;
-						uint32_t uFactor = curu & 0xff;
-						uint32_t vFactor = curv & 0xff;
-						srcAlpha = ((alpha0 * (256 - uFactor) + alpha1 * (uFactor)) * (256 - vFactor) + (alpha2 * (256 - uFactor) + alpha3 * (uFactor)) * (vFactor)) >> 16;
-						if (srcAlpha != 0)
-						{
-							uint32_t color0 = object.palbase[texel0];
-							uint32_t color1 = object.palbase[texel1];
-							uint32_t color2 = object.palbase[texel2];
-							uint32_t color3 = object.palbase[texel3];
-							rgb_t filtered = rgbaint_t::bilinear_filter(color0, color1, color2, color3, curu, curv);
-							rgb_t dstColor = colorptr[x];
-							dstAlpha = 0x100 - srcAlpha;
-							filtered.scale8(srcAlpha);
-							filtered += dstColor.scale8(dstAlpha);
-							colorptr[x] = filtered;
-							if (depth_write_enable)
-								depthptr[x] = curDepthVal; // Should limit to 24 bits
-						}
-					}
+					uint32_t color0 = object.palbase[texel0];
+					uint32_t color1 = object.palbase[texel1];
+					uint32_t color2 = object.palbase[texel2];
+					uint32_t color3 = object.palbase[texel3];
+					rgb_t filtered = rgbaint_t::bilinear_filter(color0, color1, color2, color3, curu, curv);
+					rgb_t dstColor = colorptr[x];
+					dstAlpha = 0x100 - srcAlpha;
+					filtered.scale8(srcAlpha);
+					filtered += dstColor.scale8(dstAlpha);
+					colorptr[x] = filtered;
+					if (depth_write_enable)
+						depthptr[x] = curDepthVal; // Should limit to 24 bits
 				}
 			}
-			else if (1 || transcolor == 0x100)
+			else
 			{
-				// Rendering for textures with no transparent color
 				uint8_t texel0 = object.get_texel(*m_state, texbase, v0, u0, texwidth);
 				uint8_t texel1 = object.get_texel(*m_state, texbase, v0, u1, texwidth);
 				uint8_t texel2 = object.get_texel(*m_state, texbase, v1, u0, texwidth);
 				uint8_t texel3 = object.get_texel(*m_state, texbase, v1, u1, texwidth);
 				if ((texel0 != transcolor) && (texel1 != transcolor) && (texel2 != transcolor) && (texel3 != transcolor))
-				//if (1)
 				{
 					uint32_t color0 = object.palbase[texel0];
 					uint32_t color1 = object.palbase[texel1];
@@ -2072,18 +1769,6 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 					zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, object.blend_enable,
 						srcAlpha, dstAlpha, depth_write_enable, curDepthVal);
 				}
-			// Rendering for textures with transparent color
-			//} else {
-			//  // Add rounding
-			//  u0 += (curu >> 7) & 1;
-			//  v0 += (curv >> 7) & 1;
-			//  uint8_t texel0 = object.get_texel(texbase, v0, u0, texwidth);
-			//  if (texel0 != transcolor) {
-			//      uint32_t color0 = m_state->m_pal_table[texel0];
-			//      colorptr[x] = color0;
-			//      if (object.depth_write_enable)
-			//          depthptr[x] = curz; // Should limit to 24 bits
-			//  }
 			}
 		}
 		curz += dzdx;
@@ -2106,29 +1791,6 @@ void zeus2_device::log_fifo_command(const uint32_t *data, int numwords, const ch
 	logerror("%s", suffix);
 }
 
-void zeus2_device::print_fifo_command(const uint32_t *data, int numwords, const char *suffix)
-{
-	int wordnum;
-	printf("Zeus cmd %02X :", data[0] >> 24);
-	for (wordnum = 0; wordnum < numwords; wordnum++)
-		printf(" %08X", data[wordnum]);
-	printf("%s", suffix);
-}
-
-void zeus2_device::log_render_info(uint32_t texdata)
-{
-	logerror("-- RMode0 R40 = %08X texdata = %08X", m_renderRegs[0x40], texdata);
-	logerror("\n-- RMode1 ");
-	for (int i = 1; i <= 0x9; ++i)
-		logerror(" R%02X=%06X", i, m_renderRegs[i]);
-	for (int i = 0xa; i <= 0x15; ++i)
-		logerror(" R%02X=%06X", i, m_renderRegs[i]);
-	logerror("\n-- RMode2 ");
-	for (int i = 0x63; i <= 0x6f; ++i)
-		logerror(" %02X=%08X", i, m_zeusbase[i]);
-	logerror("\n");
-}
-
 #if PRINT_TEX_INFO
 #include <iomanip>
 
@@ -2138,19 +1800,15 @@ void zeus2_device::check_tex(uint32_t &texmode, float &zObj, float &zMat, float 
 		std::string infoStr;
 		std::stringstream infoStream;
 		infoStream << "tex=0x" << std::setw(8) << std::setfill('0') << std::hex << zeus_texbase << " ";
-		//infoStream << "pal=0x" << std::setw(4) << std::setfill('0') << (m_curPalTableSrc >> 16) << ", 0x" << std::setw(4) << (m_curPalTableSrc & 0xffff) << " ";
 		infoStream << "pal=0x" << std::setw(8) << std::setfill('0') << m_curPalTableSrc << " ";
 		infoStream << "texdata=" << std::setw(8) << std::hex << texmode << " ";
 		infoStream << "68(uvFloat)=" << std::setw(2) << std::hex << m_zeusbase[0x68] << " ";
 		infoStream << "(6c)=" << m_zeusbase[0x6c] << " ";
 		infoStream << "(63)=" << std::setw(6) << std::dec << reinterpret_cast<float&>(m_zeusbase[0x63]) << " ";
-		//infoStream << "zObj=" << std::setw(6) << std::dec << zObj << " ";
-		//infoStream << "zMat=" << std::setw(6) << std::dec << zMat << " ";
 		infoStream << "zOff=" << std::setw(6) << std::dec << zOff << " ";
 		infoStream << "R40=" << std::setw(6) << std::hex << m_renderRegs[0x40] << " ";
 		infoStream << "R14=" << m_renderRegs[0x14] << " ";
 		infoStream << "R15=" << m_renderRegs[0x15] << " ";
-		//infoStream << "R0A=" << std::setw(2) << m_renderRegs[0x0a] << " ";
 		infoStream << "R0B(LC)=" << std::setw(6) << m_renderRegs[0x0b] << " ";
 		infoStream << "R0C(FGD)=" << std::setw(3) << m_renderRegs[0x0c] << " ";
 		infoStream << "R0D(BGD)=" << std::setw(3) << m_renderRegs[0x0d] << " ";
@@ -2321,8 +1979,6 @@ std::string zeus2_device::tex_info(void)
 		case 0x0003fe00:    retVal = "White 1, s=32, t=8_alpha"; break;
 		case 0x0003fbc0:    retVal = "White 2, s=64, t=8_alpha"; break;
 		case 0x0003d580:    retVal = "PRESS START, s=256, t=8_alpha"; break;
-		//case 0x00154740:    retVal = "Chiller Face, s=128, t=16rgb"; break;
-		//case 0x00153340:    retVal = "Ike Face, s=128, t=16rgb"; break;
 		case 0x00154740:    retVal = "Just Play, s=256, t=8_4x2"; break;
 		case 0x00153340:    retVal = "Enter Name, s=256, t=8_4x2"; break;
 		case 0x00130d00:    retVal = "Cyrus highlight screen, s=128, t=8_4x2"; break;

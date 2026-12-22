@@ -29,7 +29,6 @@
 #define ZEUS2_VIDEO_CLOCK     XTAL(66'666'700)
 
 #define DUMP_WAVE_RAM       0
-#define TRACK_REG_USAGE     0
 #define PRINT_TEX_INFO      0
 
 /*************************************
@@ -45,12 +44,8 @@ struct zeus2_poly_extra_data
 	uint16_t        solidcolor;
 	uint16_t        transcolor;
 	uint16_t        texwidth;
-	uint16_t        color;
 	uint32_t        srcAlpha;
 	uint32_t        dstAlpha;
-	uint32_t        ctrl_word;
-	uint32_t        ucode_src;
-	uint32_t        tex_src;
 	// Render window latched here because rendering is deferred and mwskins moves it mid-frame
 	uint32_t        frame_base;
 	uint32_t        frame_shift;
@@ -59,7 +54,6 @@ struct zeus2_poly_extra_data
 	bool            solid_enable;
 	bool            blend_enable;
 	int32_t         zbuf_min;
-	bool            depth_min_enable;
 	bool            depth_test_enable;
 	bool            depth_write_enable;
 	bool            depth_clear_enable;
@@ -133,7 +127,6 @@ public:
 	std::unique_ptr<uint32_t[]> m_frameColor;
 	std::unique_ptr<int32_t[]> m_frameDepth;
 	uint32_t m_pal_table[0x100];
-	uint32_t m_ucode[0x200];
 	float m_interpFactor;
 	uint32_t m_curUCodeSrc;
 	uint32_t m_curPalTableSrc;
@@ -142,9 +135,6 @@ public:
 	emu_timer *int_timer;
 	emu_timer *vsync_start_timer;
 	emu_timer *vsync_stop_timer;
-	int yoffs;
-	int texel_width;
-	float zbase;
 
 	enum system_t { THEGRID, CRUSNEXO, MWSKINS };
 	void set_system_type(system_t type) { m_system = type; }
@@ -203,12 +193,9 @@ private:
 	void zeus2_register_update(offs_t offset, uint32_t oldval, int logit);
 	bool zeus2_fifo_process(const uint32_t *data, int numwords);
 	void zeus2_pointer_write(uint8_t which, uint32_t value, int logit);
-	void load_pal_table(void *wavePtr, uint32_t ctrl, int type, int logit);
-	void load_ucode(void *wavePtr, uint32_t ctrl, int logit);
+	void load_pal_table(const uint32_t *wavePtr, uint32_t ctrl, int logit);
 	void zeus2_draw_model(uint32_t baseaddr, uint16_t count, int logit);
 	void log_fifo_command(const uint32_t *data, int numwords, const char *suffix);
-	void print_fifo_command(const uint32_t *data, int numwords, const char *suffix);
-	void log_render_info(uint32_t texdata);
 
 	/*************************************
 	*  Member variables
@@ -227,21 +214,6 @@ private:
 	std::map<uint32_t, std::string> tex_map;
 #endif
 
-#if TRACK_REG_USAGE
-	struct reg_info
-	{
-		struct reg_info *next;
-		uint32_t value;
-	};
-
-	reg_info *regdata[0x80];
-	int regdata_count[0x80];
-	int regread_count[0x80];
-	int regwrite_count[0x80];
-	reg_info *subregdata[0x100];
-	int subregdata_count[0x80];
-	int subregwrite_count[0x100];
-#endif
 public:
 	/*************************************
 	*  Inlines for block addressing
@@ -268,17 +240,9 @@ public:
 			// Ignore col for now
 			addr = m_zeusbase[0x38] >> (16 - 9 - 2 * m_yScale);
 		}
-		//uint32_t addr = render ? frame_addr_from_phys_addr(m_renderRegs[0x4] << (15 + m_yScale))
-		//  : frame_addr_from_phys_addr((m_zeusbase[0x38] >> 1) << (m_yScale << 1));
 		addr += (y << frame_row_shift()) + x;
 		return addr;
 	}
-
-	// Convert 0xRRRRCCCC to frame buffer address
-	//uint32_t frame_addr_from_expanded_addr(uint32_t addr)
-	//{
-	//  return (((addr & 0x3ff0000) >> (16 - 9 + 1)) | (addr & 0x1ff)) << 1;
-	//}
 
 	// Convert Physical 0xRRRRCCCC to frame buffer address
 	// Based on address reg 51 (no scaling)
@@ -336,12 +300,6 @@ public:
 		return WAVERAM_BLOCK0(blocknum);
 	}
 
-	[[maybe_unused]] uint32_t *waveram0_ptr_from_texture_addr(uint32_t addr, int width)
-	{
-		uint32_t blocknum = ((addr & ~1) * width) / 8;
-		return WAVERAM_BLOCK0(blocknum);
-	}
-
 	/*************************************
 	*  Inlines for rendering
 	*************************************/
@@ -350,73 +308,10 @@ public:
 		return ((color & 0x7c00) << 9) | ((color & 0x3e0) << 6) | ((color & 0x1f) << 3);
 	}
 
-	static constexpr uint32_t conv_rgb565_to_rgb32(uint16_t color)
-	{
-		return ((color & 0x7c00) << 9) | ((color & 0x3e0) << 6) | ((color & 0x8000) >> 5) | ((color & 0x1f) << 3);
-	}
-	static uint32_t conv_rgb332_to_rgb32(uint8_t color)
-	{
-		uint32_t result;
-		result =  (((color >> 0) & 0xe0) | ((color >> 3) & 0x1c) | ((color >> 6) & 0x03)) << 16;
-		result |= (((color << 3) & 0xe0) | ((color >> 0) & 0x1c) | ((color >> 3) & 0x03)) << 8;
-		result |= (((color << 6) & 0xc0) | ((color << 4) & 0x30) | ((color << 2) & 0x0c) | ((color << 0) & 0x03)) << 0;
-		return result;
-	}
-
-	[[maybe_unused]] void WAVERAM_plot(int y, int x, uint32_t color)
-	{
-		if (zeus_cliprect.contains(x, y))
-		{
-			uint32_t addr = frame_addr_from_xy(x, y, true);
-			m_frameColor[addr] = color;
-		}
-	}
-
-	[[maybe_unused]] void waveram_plot_depth(int y, int x, uint32_t color, int32_t depth)
-	{
-		if (zeus_cliprect.contains(x, y))
-		{
-			uint32_t addr = frame_addr_from_xy(x, y, true);
-			m_frameColor[addr] = color;
-			m_frameDepth[addr] = depth;
-		}
-	}
-
-	[[maybe_unused]] void waveram_plot_check_depth(int y, int x, uint32_t color, int32_t depth)
-	{
-		if (zeus_cliprect.contains(x, y))
-		{
-			uint32_t addr = frame_addr_from_xy(x, y, true);
-			int32_t *depthptr = &m_frameDepth[addr];
-			if (depth <= *depthptr)
-			{
-				m_frameColor[addr] = color;
-				*depthptr = depth;
-			}
-		}
-	}
-
-	[[maybe_unused]] void waveram_plot_check_depth_nowrite(int y, int x, uint32_t color, int32_t depth)
-	{
-		if (zeus_cliprect.contains(x, y))
-		{
-			uint32_t addr = frame_addr_from_xy(x, y, true);
-			int32_t *depthptr = &m_frameDepth[addr];
-			if (depth <= *depthptr)
-				m_frameColor[addr] = color;
-		}
-	}
-
 	/*************************************
 	*  texel accessors
 	*************************************/
 	// 4x2 block size
-	static uint8_t get_texel_4bit_4x2(zeus2_device &state, const uint32_t *base, int y, int x, int width)
-	{
-		uint32_t byteoffs = (y / 2) * (width * 2) + ((x / 8) << 3) + ((y & 1) << 2) + ((x / 2) & 3);
-		return (state.WAVERAM_READ8(base, byteoffs) >> (4 * (x & 1))) & 0x0f;
-	}
-
 	static uint8_t get_texel_8bit_4x2(zeus2_device &state, const uint32_t *base, int y, int x, int width)
 	{
 		uint32_t byteoffs = (y / 2) * (width * 2) + ((x / 4) << 3) + ((y & 1) << 2) + (x & 3);
