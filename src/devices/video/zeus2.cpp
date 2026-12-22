@@ -1481,7 +1481,7 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 
 		vert[i].p[1] *= uvScale;
 		vert[i].p[2] *= uvScale;
-		vert[i].p[2] += (texdata >> 16);
+		vert[i].p[2] += int16_t(texdata >> 16);
 		vert[i].p[1] *= 256.0f;
 		vert[i].p[2] *= 256.0f;
 		vert[i].p[3] = 0.0f;
@@ -1512,7 +1512,7 @@ void zeus2_renderer::zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t
 
 	// u and v are already 8.8 texels here, so the reg 0x68 scale the quad fields need does not apply
 	vert.p[1] = float(databuffer[1] & 0xffff);
-	vert.p[2] = float(databuffer[1] >> 16) + float(texdata >> 16) * 256.0f;
+	vert.p[2] = float(databuffer[1] >> 16) + float(int16_t(texdata >> 16)) * 256.0f;
 	vert.p[3] = 0.0f;
 
 	int intScale = m_state->m_zeusbase[0x66] - 0x8e;
@@ -1584,7 +1584,9 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	int texmode = texdata & 0xffff;
 	extra.texwidth = 0x20 << ((texmode >> 2) & 3);
 	extra.solidcolor = m_state->m_renderRegs[0x06] & 0x7fff;
-	// texmode bits 10-11 both set select a solid fill
+	// texmode bit 11 takes the color from the solid fill, and bit 10 then ignores the texture's shape
+	// TODO: bit 11 alone is not applied to direct-color and embedded-alpha textures
+	extra.solid_color_enable = BIT(texmode, 11);
 	extra.solid_enable = ((texmode & 0x0c00) == 0x0c00);
 
 	extra.transcolor = (texmode & 0x180) ? 0 : 0x100;
@@ -1714,9 +1716,8 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 			int32_t curu = int32_t(curupz * oozInv);
 			int32_t curv = int32_t(curvpz * oozInv);
 			int u0 = (curu >> 8);
-			int v0 = (curv >> 8);
+			const int v0 = (curv >> 8);
 			if (u0 < 0) u0 = 0;
-			if (v0 < 0) v0 = 0;
 			int u1 = (u0 + 1);
 			int v1 = (v0 + 1);
 			rgb_t srcColor = solidColor;
@@ -1777,6 +1778,8 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 					draw = true;
 				}
 			}
+			if (object.solid_color_enable)
+				srcColor = solidColor;
 			if (draw)
 			{
 				zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, object.blend_enable,

@@ -51,6 +51,7 @@ struct zeus2_poly_extra_data
 	uint32_t        frame_shift;
 	bool            texture_alpha;
 	bool            texture_rgb555;
+	bool            solid_color_enable;
 	bool            solid_enable;
 	bool            blend_enable;
 	int32_t         zbuf_min;
@@ -309,37 +310,39 @@ public:
 	/*************************************
 	*  texel accessors
 	*************************************/
+	// y can be negative, so it is divided with >>, which rounds down
+
 	// 4x2 block size
 	static uint8_t get_texel_8bit_4x2(zeus2_device &state, const uint32_t *base, int y, int x, int width)
 	{
-		uint32_t byteoffs = (y / 2) * (width * 2) + ((x / 4) << 3) + ((y & 1) << 2) + (x & 3);
+		uint32_t byteoffs = (y >> 1) * (width * 2) + ((x / 4) << 3) + ((y & 1) << 2) + (x & 3);
 		return state.WAVERAM_READ8(base, byteoffs);
 	}
 
 	// 2x2 block size within 32 bits, 2 2x2 blocks stacked in y in 64 bits
 	static uint8_t get_texel_4bit_2x2(zeus2_device &state, const uint32_t *base, int y, int x, int width)
 	{
-		uint32_t byteoffs = (y / 4) * (width * 4) + ((x / 4) << 3) + ((y & 3) << 1) + ((x / 2) & 1);
+		uint32_t byteoffs = (y >> 2) * (width * 4) + ((x / 4) << 3) + ((y & 3) << 1) + ((x / 2) & 1);
 		return (state.WAVERAM_READ8(base, byteoffs) >> (4 * (x & 1))) & 0x0f;
 	}
 
 	static uint8_t get_texel_8bit_2x2(zeus2_device &state, const uint32_t *base, int y, int x, int width)
 	{
-		uint32_t byteoffs = (y / 4) * (width * 4) + ((x / 2) << 3) + ((y & 3) << 1) + (x & 1);
+		uint32_t byteoffs = (y >> 2) * (width * 4) + ((x / 2) << 3) + ((y & 3) << 1) + (x & 1);
 		return state.WAVERAM_READ8(base, byteoffs);
 	}
 	// 2x2 block size of texel, alpha in 64 bits
 	// 8 Bit texel, 8 bit alpha
 	static uint8_t get_texel_8bit_2x2_alpha(zeus2_device &state, const uint32_t *base, int y, int x, int width)
 	{
-		uint32_t byteoffs = (y / 2) * (width * 2) + ((x / 2) << 2) + ((y & 1) << 1) + (x & 1);
+		uint32_t byteoffs = (y >> 1) * (width * 2) + ((x / 2) << 2) + ((y & 1) << 1) + (x & 1);
 		// Only grab RGB value for now
 		byteoffs <<= 1;
 		return state.WAVERAM_READ8(base, byteoffs + 0);
 	}
 	static uint8_t get_alpha_8bit_2x2_alpha(zeus2_device &state, const uint32_t *base, int y, int x, int width)
 	{
-		uint32_t byteoffs = (y / 2) * (width * 2) + ((x / 2) << 2) + ((y & 1) << 1) + (x & 1);
+		uint32_t byteoffs = (y >> 1) * (width * 2) + ((x / 2) << 2) + ((y & 1) << 1) + (x & 1);
 		// Only grab Alpha value for now
 		byteoffs <<= 1;
 		return state.WAVERAM_READ8(base, byteoffs + 1);
@@ -347,7 +350,7 @@ public:
 	// 2x2 block size of r5g5r5 in 64 bits
 	static uint32_t get_rgb555(zeus2_device &state, const uint32_t *base, int y, int x, int width)
 	{
-		uint32_t wordoffs = (y / 2) * (width * 2) + ((x / 2) << 2) + ((y & 1) << 1) + (x & 1);
+		uint32_t wordoffs = (y >> 1) * (width * 2) + ((x / 2) << 2) + ((y & 1) << 1) + (x & 1);
 		uint16_t color = state.WAVERAM_READ16(base, wordoffs);
 		return ((color & 0x7c00) << 9) | ((color & 0x3e0) << 6) | ((color & 0x1f) << 3);
 	}
