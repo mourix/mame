@@ -578,26 +578,32 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 					else if (m_system == CRUSNEXO) {
 						switch (m_curUCodeSrc) {
 						case 0x0000000c0:
+							// pm4nl: unlit quads, thegrid's 0x15d
 							zeus_quad_size = 10;
 							if (logit) logerror(" c0 quad size %d\n", zeus_quad_size);
 							break;
 						case 0x000000136:
+							// pm4dl: quads with vertex normals, thegrid's 0x037
 							zeus_quad_size = 14;
 							if (logit) logerror(" 136 quad size %d\n", zeus_quad_size);
 							break;
 						case 0x0000001ba:
+							// pm4nl variant for the color-keyed car pass
 							zeus_quad_size = 10;
 							if (logit) logerror(" 1ba quad size %d\n", zeus_quad_size);
 							break;
 						case 0x00000022b:
+							// pm4sl: quads with baked light, thegrid's 0x0b3
 							zeus_quad_size = 12;
 							if (logit) logerror(" 22b quad size %d\n", zeus_quad_size);
 							break;
 						case 0x00000029b:
+							// pm4sl variant that scales the light by the cross-fade level
 							zeus_quad_size = 12;
 							if (logit) logerror(" 29b quad size %d\n", zeus_quad_size);
 							break;
 						case 0x000000324:
+							// pm4sl variant
 							zeus_quad_size = 12;
 							if (logit) logerror(" 324 quad size %d\n", zeus_quad_size);
 							break;
