@@ -1426,6 +1426,15 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 		vert[3].p[0] = (int16_t)(databuffer[8] >> 16);
 		vert[3].p[1] = ((databuffer[9] >> 16) & 0xff);
 		vert[3].p[2] = ((databuffer[9] >> 24) & 0xff);
+
+		// the microcode's float() has no zero case, so a u or v of 0 converts to 0.5
+		for (auto &v : vert)
+		{
+			if (v.p[1] == 0.0f)
+				v.p[1] = 0.5f;
+			if (v.p[2] == 0.0f)
+				v.p[2] = 0.5f;
+		}
 	}
 	else {
 		vert[0].x = (int16_t)databuffer[2];
@@ -1591,6 +1600,8 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 
 	zeus2_poly_extra_data& extra = this->object_data().next();
 
+	// texmode bit 6 clear selects point sampling; guess
+	extra.point_sample = !(texdata & 0x40);
 	extra.frame_base = m_state->frame_addr_from_xy(0, 0, true);
 	extra.frame_shift = m_state->frame_row_shift();
 	int texmode = texdata & 0xffff;
@@ -1736,13 +1747,15 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 	// the left edge's values land on the first pixel; the step along the row is at most 1/2
 	const double first = std::floor(l.x);
 	const double step = 1.0 / std::max(std::floor(r.x) - first, 2.0);
+	// texel n is centered on n + 0.5, so the filter starts half a texel (0x80 in 8.8) back
+	const float half = object.point_sample ? 0.0f : 128.0f;
 
 	for (x = extent.startx; x < extent.stopx; x++)
 	{
 		const double t = (x - first) * step;
 		const double z = l.z + t * (double(r.z) - l.z);
-		const float curu_f = float(l.u + t * (double(r.u) - l.u));
-		const float curv_f = float(l.v + t * (double(r.v) - l.v));
+		const float curu_f = float(l.u + t * (double(r.u) - l.u)) - half;
+		const float curv_f = float(l.v + t * (double(r.v) - l.v)) - half;
 		const int32_t curz = int32_t(std::clamp(z, -2e9, 2e9));
 		const int32_t curu = int32_t(curu_f);
 		const int32_t curv = int32_t(curv_f);
@@ -1769,8 +1782,8 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 			int u0 = (curu >> 8);
 			const int v0 = (curv >> 8);
 			if (u0 < 0) u0 = 0;
-			int u1 = (u0 + 1);
-			int v1 = (v0 + 1);
+			const int u1 = object.point_sample ? u0 : u0 + 1;
+			const int v1 = object.point_sample ? v0 : v0 + 1;
 			rgb_t srcColor = solidColor;
 			bool draw = false;
 			if (object.solid_enable)
@@ -1812,6 +1825,12 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 					if (depth_write_enable)
 						depthptr[x] = curDepthVal;
 				}
+			}
+			else if (object.point_sample)
+			{
+				const uint8_t texel = GetTexel(*m_state, texbase, v0, u0, texwidth);
+				draw = texel != transcolor;
+				srcColor = object.palbase[texel];
 			}
 			else
 			{

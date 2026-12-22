@@ -72,6 +72,7 @@ struct zeus2_poly_extra_data
 	bool            depth_test_enable;
 	bool            depth_write_enable;
 	bool            depth_clear_enable;
+	bool            point_sample;
 
 	// non-horizontal edges of the projected outline
 	int             numedges;
