@@ -96,12 +96,14 @@ public:
 
 	void zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdata, int logit);
 	void zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t texdata, uint8_t cmd, int logit);
+	void zeus2_draw_direct_quad(const uint32_t *databuffer, int logit);
 	void update_palette();
 
 private:
 	float zeus2_light_intensity(float nx, float ny, float nz);
 	float zeus2_light_unity() const;
 	float zeus2_vertex_scale() const;
+	float zeus2_uv_scale() const;
 	void zeus2_transform_vertex(vertex_t &vert, float fScale, uint32_t texdata, int logit);
 	void zeus2_render_poly(vertex_t *vert, int numverts, uint32_t texdata, int logit);
 

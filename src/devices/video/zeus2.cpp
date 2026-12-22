@@ -1219,9 +1219,11 @@ bool zeus2_device::zeus2_fifo_process(const uint32_t *data, int numwords)
 			}
 			else if (numwords < 12) {
 				return false;
-				//print_fifo_command(data, numwords, "\n");
+			}
+			else {
 				if (log_fifo)
 					log_fifo_command(data, numwords, "\n");
+				poly->zeus2_draw_direct_quad(data, log_fifo);
 			}
 			break;
 
@@ -1410,6 +1412,12 @@ float zeus2_renderer::zeus2_vertex_scale() const
 	return std::ldexp(1.0f, int(m_state->m_zeusbase[0x66] - 0x8e));
 }
 
+// reg 0x68 holds the exponent of the u and v scale, 0x9d for unity
+float zeus2_renderer::zeus2_uv_scale() const
+{
+	return std::ldexp(1.0f, int(m_state->m_zeusbase[0x68] - 0x9d));
+}
+
 // Apply the reg 0x66 scale and the model matrix; fScale is passed so the quad path computes it once.
 void zeus2_renderer::zeus2_transform_vertex(vertex_t &vert, float fScale, uint32_t texdata, int logit)
 {
@@ -1507,8 +1515,7 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 	}
 
 	float const fScale = zeus2_vertex_scale();
-	int intUVScale = m_state->m_zeusbase[0x68] - 0x9d;
-	float uvScale = pow(2.0f, intUVScale);
+	float const uvScale = zeus2_uv_scale();
 	for (int i = 0; i < 4; i++)
 	{
 		zeus2_transform_vertex(vert[i], fScale, texdata, logit && i == 0);
@@ -1619,6 +1626,32 @@ void zeus2_renderer::zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t
 		vertex_t tri[3] = { m_meshvert[0], m_meshvert[1], m_meshvert[2] };
 		zeus2_render_poly(tri, 3, texdata, logit);
 	}
+}
+
+// crusnexo's car shadows: a whole quad in one FIFO command
+void zeus2_renderer::zeus2_draw_direct_quad(const uint32_t *databuffer, int logit)
+{
+	static constexpr int XW[4] = { 1, 1, 9, 9 };
+	static constexpr int YW[4] = { 3, 3, 10, 10 };
+	static constexpr int ZW[4] = { 5, 5, 11, 11 };
+	static constexpr int UVW[4] = { 2, 4, 6, 7 };
+	uint32_t const texdata = databuffer[8];
+	float const fScale = zeus2_vertex_scale();
+	float const uvScale = zeus2_uv_scale();
+	vertex_t vert[4];
+
+	for (int i = 0; i < 4; i++)
+	{
+		int const sh = (i & 1) ? 16 : 0;
+		vert[i].x    = int16_t(databuffer[XW[i]] >> sh);
+		vert[i].y    = int16_t(databuffer[YW[i]] >> sh);
+		vert[i].p[0] = int16_t(databuffer[ZW[i]] >> sh);
+		zeus2_transform_vertex(vert[i], fScale, texdata, logit && i == 0);
+		vert[i].p[1] = float(databuffer[UVW[i]] & 0x3ff) * uvScale * 256.0f;
+		vert[i].p[2] = (float((databuffer[UVW[i]] >> 16) & 0x3ff) * uvScale + float(int16_t(texdata >> 16))) * 256.0f;
+		vert[i].p[3] = 256.0f;
+	}
+	zeus2_render_poly(vert, 4, texdata, logit);
 }
 
 static void zeus2_crossings(const zeus2_poly_extra_data &object, float y, zeus2_crossing &left, zeus2_crossing &right)
