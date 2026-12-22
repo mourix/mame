@@ -12,6 +12,8 @@
 #include "screen.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 
 #define LOG_REGS         1
@@ -758,7 +760,7 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 				for (int count = 0; count < numPixels; count++) {
 					// Crusn wraps the frame buffer during fill so need to mask address
 					m_frameColor[(addr + count) & (WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2 - 1)] = m_fill_color;
-					m_frameDepth[(addr + count) & (WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2 - 1)] = m_fill_depth;
+					m_frameDepth[(addr + count) & (WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2 - 1)] = m_fill_depth << DEPTH_EXTRA_BITS;
 				}
 			}
 			break;
@@ -902,6 +904,8 @@ void zeus2_device::update_ucode_traits()
 {
 	bool const grid = m_system == THEGRID;
 	m_ucodeTraits.depth_offset = grid && (m_curUCodeSrc == 0x15d || m_curUCodeSrc == 0x1d5);
+	m_ucodeTraits.limit_y = grid && m_curUCodeSrc == 0x0b3;
+	m_ucodeTraits.exact_slopes = grid && (m_curUCodeSrc == 0x0b3 || m_curUCodeSrc == 0x266);
 }
 
 /*************************************
@@ -1462,7 +1466,6 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 		vert[i].p[2] += int16_t(texdata >> 16);
 		vert[i].p[1] *= 256.0f;
 		vert[i].p[2] *= 256.0f;
-		vert[i].p[3] = 0.0f;
 
 		if (LOG_VERTEX && logit)
 		{
@@ -1491,7 +1494,6 @@ void zeus2_renderer::zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t
 	// u and v are already 8.8 texels here, so the reg 0x68 scale the quad fields need does not apply
 	vert.p[1] = float(databuffer[1] & 0xffff);
 	vert.p[2] = float(databuffer[1] >> 16) + float(int16_t(texdata >> 16)) * 256.0f;
-	vert.p[3] = 0.0f;
 
 	int intScale = m_state->m_zeusbase[0x66] - 0x8e;
 	zeus2_transform_vertex(vert, pow(2.0f, intScale), texdata, logit);
@@ -1509,6 +1511,27 @@ void zeus2_renderer::zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t
 	}
 }
 
+static void zeus2_crossings(const zeus2_poly_extra_data &object, float y, zeus2_crossing &left, zeus2_crossing &right)
+{
+	left = right = zeus2_crossing{};
+	left.x = std::numeric_limits<float>::max();
+	right.x = -left.x;
+	for (int i = 0; i < object.numedges; i++)
+	{
+		const zeus2_edge &e = object.edge[i];
+		if (y < e.ytop || y > e.ybot)
+			continue;
+		// the last row of an edge takes the lower vertex, where the next edge starts
+		const float dy = y - e.ytop;
+		const zeus2_crossing p = (y == e.ybot) ? e.bottom : zeus2_crossing{
+				e.top.x + dy * e.step.x, e.top.u + dy * e.step.u, e.top.v + dy * e.step.v, e.top.z + dy * e.step.z };
+		if (p.x < left.x)
+			left = p;
+		if (p.x > right.x)
+			right = p;
+	}
+}
+
 void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t texdata, int logit)
 {
 	// a polygon is dropped when all of it is nearer than reg 0x78, and is not clipped otherwise
@@ -1519,13 +1542,13 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	float xOrigin = reinterpret_cast<float&>(m_state->m_zeusbase[0x6a]);
 	float yOrigin = reinterpret_cast<float&>(m_state->m_zeusbase[0x6b]);
 
-	// crusn seems to use a different z scale
+	// each game's microcode holds the constant it adds to z before the reciprocal
 	float zRound = (m_state->m_system == m_state->CRUSNEXO) ? 2.0f : 0.5f;
 
 	const zeus2_device::ucode_traits &traits = m_state->m_ucodeTraits;
 	float const zOffset = traits.depth_offset ? m_state->zeus_light[2] : 0.0f;
 
-	float oozBase = 1 << m_state->m_zeusbase[0x6c];
+	float const oozBase = 1U << (m_state->m_zeusbase[0x6c] & 0x1f);
 	for (int i = 0; i < numverts; i++)
 	{
 		// a vertex behind the eye is projected from z 0
@@ -1535,15 +1558,12 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 
 		vert[i].x *= ooz;
 		vert[i].y *= ooz;
-		// Perspective-correct texturing: carry u/z, v/z and 1/z for the per-pixel divide.
-		vert[i].p[1] *= ooz;
-		vert[i].p[2] *= ooz;
-		vert[i].p[3] = ooz;
-
 		vert[i].x += xOrigin;
 		vert[i].y += yOrigin;
-		// 12.12
-		vert[i].p[0] = 4096.0f * (vert[i].p[0] + zOffset);
+		if (traits.limit_y)
+			vert[i].y = std::max(vert[i].y, -50.0f);
+		// depth is eye z in 12.16; depth, u and v are linear in screen space
+		vert[i].p[0] = float(0x1000 << zeus2_device::DEPTH_EXTRA_BITS) * (vert[i].p[0] + zOffset);
 
 		if (LOG_VERTEX && logit)
 			m_state->logerror("\t\t\tTranslated=(%f,%f, %f) scale = %f\n", vert[i].x, vert[i].y, vert[i].p[0], ooz);
@@ -1552,6 +1572,22 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	float const slowHSR = ((vert[0].y - vert[1].y) * (vert[1].x - vert[2].x) - (vert[0].x - vert[1].x) * (vert[1].y - vert[2].y));
 	if (slowHSR >= 0)
 		return;
+
+	// a vertex y is a whole row limited to 16 bits, its x keeps the fraction; the limit is a guess
+	float slopey[4];
+	for (int i = 0; i < numverts; i++)
+	{
+		float const row = std::clamp(std::floor(vert[i].y), -32768.0f, 32767.0f);
+		slopey[i] = traits.exact_slopes ? vert[i].y : row;
+		vert[i].y = row;
+	}
+	const auto [top, bottom] = std::minmax_element(vert, vert + numverts, [] (const vertex_t &a, const vertex_t &b) { return a.y < b.y; });
+	const rectangle &clip = m_state->zeus_cliprect;
+	// tested as floats, since a row can be NaN
+	if (top->y == bottom->y || !(top->y <= clip.bottom() && bottom->y >= clip.top()))
+		return;
+	const int ystart = int(std::max(top->y, float(clip.top())));
+	const int ystop = int(std::min(bottom->y, float(clip.bottom())));
 
 	zeus2_poly_extra_data& extra = this->object_data().next();
 
@@ -1568,7 +1604,7 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	extra.transcolor = (texmode & 0x180) ? 0 : 0x100;
 	extra.texbase = m_state->WAVERAM_BLOCK0(m_state->zeus_texbase);
 	extra.palbase = m_palettes.last().data();
-	extra.zbuf_min = util::sext(m_state->m_renderRegs[0x15], 24);
+	extra.zbuf_min = util::sext(m_state->m_renderRegs[0x15], 24) << zeus2_device::DEPTH_EXTRA_BITS;
 	extra.depth_test_enable = !(m_state->m_renderRegs[0x14] & 0x000020);
 	extra.depth_write_enable = !(m_state->m_renderRegs[0x14] & 0x001000);
 	extra.depth_clear_enable = (m_state->m_renderRegs[0x14] & 0x000c00);
@@ -1609,7 +1645,43 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		break;
 	}
 
-	render_triangle_fan<4>(m_state->zeus_cliprect, callback, numverts, vert);
+	extra.numedges = 0;
+	for (int i = 0; i < numverts; i++)
+	{
+		const int ia = i, ib = (i + 1 == numverts) ? 0 : i + 1;
+		const int i0 = (vert[ia].y <= vert[ib].y) ? ia : ib;
+		const int i1 = (i0 == ia) ? ib : ia;
+		if (vert[i0].y == vert[i1].y)
+			continue;
+		const vertex_t &v0 = vert[i0];
+		const vertex_t &v1 = vert[i1];
+		zeus2_edge &e = extra.edge[extra.numedges++];
+		float const oody = 1.0f / std::max(slopey[i1] - slopey[i0], 1.0f);
+		e.ytop = v0.y;
+		e.ybot = v1.y;
+		e.top = { v0.x, v0.p[1], v0.p[2], v0.p[0] };
+		e.bottom = { v1.x, v1.p[1], v1.p[2], v1.p[0] };
+		e.step = { (v1.x - v0.x) * oody, (v1.p[1] - v0.p[1]) * oody, (v1.p[2] - v0.p[2]) * oody,
+				(v1.p[0] - v0.p[0]) * oody };
+	}
+
+	// a row draws every pixel its span touches, top and bottom rows included
+	if (m_extents.size() < size_t(ystop - ystart + 1))
+		m_extents.resize(ystop - ystart + 1);
+	for (int y = ystart; y <= ystop; y++)
+	{
+		extent_t &ext = m_extents[y - ystart];
+		zeus2_crossing l, r;
+		ext.startx = ext.stopx = 0;
+		ext.userdata = nullptr;
+		zeus2_crossings(extra, float(y), l, r);
+		if (l.x <= r.x && l.x < clip.right() + 1 && r.x >= clip.left())
+		{
+			ext.startx = int16_t(std::max(std::floor(l.x), float(clip.left())));
+			ext.stopx = int16_t(std::min(std::floor(r.x), float(clip.right())) + 1);
+		}
+	}
+	render_extents<0>(clip, callback, ystart, ystop - ystart + 1, &m_extents[0]);
 }
 
 
@@ -1636,21 +1708,12 @@ static inline void ATTR_FORCE_INLINE zeus2_write_pixel(uint32_t &colorpix, int32
 	}
 	colorpix = srcColor;
 	if (depth_write_enable)
-		depthpix = depthVal; // Should limit to 24 bits
+		depthpix = depthVal;
 }
 
 template <uint8_t (*GetTexel)(zeus2_device &, const uint32_t *, int, int, int)>
 void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, const zeus2_poly_extra_data& object, int threadid)
 {
-	int32_t curz = extent.param[0].start;
-	// Perspective-correct texturing: params 1/2 hold u/z and v/z, param 3 holds 1/z.
-	float curupz = extent.param[1].start;
-	float curvpz = extent.param[2].start;
-	float curooz = extent.param[3].start;
-	int32_t dzdx = extent.param[0].dpdx;
-	float dupzdx = extent.param[1].dpdx;
-	float dvpzdx = extent.param[2].dpdx;
-	float doozdx = extent.param[3].dpdx;
 	const uint32_t *texbase = object.texbase;
 	uint16_t transcolor = object.transcolor;
 	int32_t srcAlpha = object.srcAlpha;
@@ -1666,11 +1729,27 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 	uint32_t *colorptr = &m_state->m_frameColor[addr];
 	int32_t curDepthVal;
 
+	if (extent.startx >= extent.stopx)
+		return;
+	zeus2_crossing l, r;
+	zeus2_crossings(object, float(scanline), l, r);
+	// the left edge's values land on the first pixel; the step along the row is at most 1/2
+	const double first = std::floor(l.x);
+	const double step = 1.0 / std::max(std::floor(r.x) - first, 2.0);
+
 	for (x = extent.startx; x < extent.stopx; x++)
 	{
+		const double t = (x - first) * step;
+		const double z = l.z + t * (double(r.z) - l.z);
+		const float curu_f = float(l.u + t * (double(r.u) - l.u));
+		const float curv_f = float(l.v + t * (double(r.v) - l.v));
+		const int32_t curz = int32_t(std::clamp(z, -2e9, 2e9));
+		const int32_t curu = int32_t(curu_f);
+		const int32_t curv = int32_t(curv_f);
+
 		if (object.depth_clear_enable)
 		{
-			curDepthVal = 0xffffff;
+			curDepthVal = 0xffffff << zeus2_device::DEPTH_EXTRA_BITS;
 		}
 		else
 		{
@@ -1687,10 +1766,6 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 		}
 		if (depth_pass)
 		{
-			// Perspective divide for texel coords; clamp guards the clipped near edge.
-			float oozInv = 1.0f / curooz;
-			int32_t curu = int32_t(curupz * oozInv);
-			int32_t curv = int32_t(curvpz * oozInv);
 			int u0 = (curu >> 8);
 			const int v0 = (curv >> 8);
 			if (u0 < 0) u0 = 0;
@@ -1735,7 +1810,7 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 					filtered += dstColor.scale8(dstAlpha);
 					colorptr[x] = filtered;
 					if (depth_write_enable)
-						depthptr[x] = curDepthVal; // Should limit to 24 bits
+						depthptr[x] = curDepthVal;
 				}
 			}
 			else
@@ -1762,10 +1837,6 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 					srcAlpha, dstAlpha, depth_write_enable, curDepthVal);
 			}
 		}
-		curz += dzdx;
-		curupz += dupzdx;
-		curvpz += dvpzdx;
-		curooz += doozdx;
 	}
 }
 

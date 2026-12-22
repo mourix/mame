@@ -21,6 +21,7 @@
 #include <bit>
 #include <cassert>
 #include <memory>
+#include <vector>
 
 
 /*************************************
@@ -36,6 +37,19 @@
 *************************************/
 
 class zeus2_device;
+
+// where a row crosses the outline, and the values there; z is eye z in 12.16
+struct zeus2_crossing
+{
+	float           x, u, v, z;
+};
+
+struct zeus2_edge
+{
+	float           ytop, ybot;
+	zeus2_crossing  top, bottom;
+	zeus2_crossing  step;           // change per scanline
+};
 
 struct zeus2_poly_extra_data
 {
@@ -58,6 +72,10 @@ struct zeus2_poly_extra_data
 	bool            depth_test_enable;
 	bool            depth_write_enable;
 	bool            depth_clear_enable;
+
+	// non-horizontal edges of the projected outline
+	int             numedges;
+	zeus2_edge      edge[4];
 };
 
 /*************************************
@@ -82,6 +100,7 @@ private:
 	zeus2_device *m_state;
 	vertex_t m_meshvert[3];   // pm3dli microcode vertex slots D, E and F
 	poly_array<std::array<uint32_t, 256>, 1> m_palettes;   // queued polygons keep the palette they were drawn with
+	std::vector<extent_t> m_extents;
 };
 
 /*************************************
@@ -121,9 +140,11 @@ public:
 	uint32_t zeus_texbase;
 	int zeus_quad_size;
 
+	static constexpr int DEPTH_EXTRA_BITS = 4;   // fraction bits of a stored depth beyond the 12.12 of a host word
+
 	std::unique_ptr<uint32_t[]> m_waveram;
 	std::unique_ptr<uint32_t[]> m_frameColor;
-	std::unique_ptr<int32_t[]> m_frameDepth;
+	std::unique_ptr<int32_t[]> m_frameDepth;   // 12.16, the low four bits at the top of the host word; guess
 	uint32_t m_pal_table[0x100];
 	float m_interpFactor;
 	uint32_t m_curUCodeSrc;
@@ -131,6 +152,8 @@ public:
 	struct ucode_traits
 	{
 		bool depth_offset = false;   // thegrid adds the third word of the light vector to the depth
+		bool limit_y = false;
+		bool exact_slopes = false;   // edge slopes take y before it is rounded
 	};
 	ucode_traits m_ucodeTraits;
 	uint32_t m_curPalTableSrc;
@@ -264,7 +287,7 @@ public:
 		uint32_t addr = frame_addr_from_phys_addr(m_zeusbase[0x51]);
 		m_zeusbase[0x58] = m_frameColor[addr];
 		m_zeusbase[0x59] = m_frameColor[addr + 1];
-		m_zeusbase[0x5a] = *(uint32_t*)&m_frameDepth[addr];
+		m_zeusbase[0x5a] = std::rotr(uint32_t(m_frameDepth[addr]), DEPTH_EXTRA_BITS);
 		if (m_zeusbase[0x5e] & 0x40)
 		{
 			m_zeusbase[0x51]++;
@@ -288,7 +311,7 @@ public:
 			if (m_zeusbase[0x57] & 0x4)
 				m_frameColor[addr + 1] = m_zeusbase[0x59];
 			if (m_zeusbase[0x57] & 0x10)
-				*(uint32_t*)&m_frameDepth[addr] = m_zeusbase[0x5a];
+				m_frameDepth[addr] = std::rotl(m_zeusbase[0x5a], DEPTH_EXTRA_BITS);
 		}
 
 		if (m_zeusbase[0x5e] & 0x40)
