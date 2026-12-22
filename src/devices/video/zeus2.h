@@ -17,8 +17,10 @@
 
 #include "endianness.h"
 
+#include <array>
 #include <bit>
 #include <cassert>
+#include <memory>
 
 
 /*************************************
@@ -38,7 +40,7 @@ class zeus2_device;
 
 struct zeus2_poly_extra_data
 {
-	const void *    palbase;
+	const uint32_t *palbase;
 	const uint32_t *texbase;
 	uint16_t        solidcolor;
 	uint16_t        transcolor;
@@ -78,6 +80,7 @@ public:
 
 	void zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdata, int logit);
 	void zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t texdata, uint8_t cmd, int logit);
+	void update_palette();
 
 private:
 	void zeus2_transform_vertex(vertex_t &vert, float fScale, uint32_t texdata, int logit);
@@ -85,6 +88,7 @@ private:
 
 	zeus2_device *m_state;
 	vertex_t m_meshvert[3];   // pm3dli microcode vertex slots D, E and F
+	poly_array<std::array<uint32_t, 256>, 1> m_palettes;   // queued polygons keep the palette they were drawn with
 };
 
 /*************************************
@@ -157,6 +161,7 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 	virtual void device_stop() override ATTR_COLD;
+	virtual void device_post_load() override ATTR_COLD;
 
 private:
 	static constexpr unsigned WAVERAM0_WIDTH    = 1024;
@@ -286,6 +291,7 @@ public:
 	// Read from frame buffer
 	void frame_read()
 	{
+		poly->wait("FRAME_READ");
 		uint32_t addr = frame_addr_from_phys_addr(m_zeusbase[0x51]);
 		m_zeusbase[0x58] = m_frameColor[addr];
 		m_zeusbase[0x59] = m_frameColor[addr + 1];
@@ -301,6 +307,7 @@ public:
 	// Write to frame buffer
 	void frame_write()
 	{
+		poly->wait("FRAME_WRITE");
 		uint32_t addr = frame_addr_from_phys_addr(m_zeusbase[0x51]);
 		if (m_zeusbase[0x57] & 0x1)
 			m_frameColor[addr] = m_zeusbase[0x58];
