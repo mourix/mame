@@ -117,10 +117,9 @@ public:
 	int m_palSize;
 	float zeus_matrix[3][3];
 	float zeus_trans[4];
-	float zeus_light[3];
+	float zeus_light[3];   // the light vector, or a fade or depth offset in the routines that have no light vector
 	uint32_t zeus_texbase;
 	int zeus_quad_size;
-	bool m_useZOffset;
 
 	std::unique_ptr<uint32_t[]> m_waveram;
 	std::unique_ptr<uint32_t[]> m_frameColor;
@@ -128,6 +127,12 @@ public:
 	uint32_t m_pal_table[0x100];
 	float m_interpFactor;
 	uint32_t m_curUCodeSrc;
+	// how the loaded microcode routine differs from the common one
+	struct ucode_traits
+	{
+		bool depth_offset = false;   // thegrid adds the third word of the light vector to the depth
+	};
+	ucode_traits m_ucodeTraits;
 	uint32_t m_curPalTableSrc;
 	uint32_t m_texmodeReg;
 
@@ -193,6 +198,7 @@ private:
 	bool zeus2_fifo_process(const uint32_t *data, int numwords);
 	void zeus2_pointer_write(uint8_t which, uint32_t value, int logit);
 	void load_pal_table(const uint32_t *wavePtr, uint32_t ctrl, int logit);
+	void update_ucode_traits();
 	void zeus2_draw_model(uint32_t baseaddr, uint16_t count, int logit);
 	void log_fifo_command(const uint32_t *data, int numwords, const char *suffix);
 

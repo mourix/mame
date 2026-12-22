@@ -119,7 +119,6 @@ void zeus2_device::device_start()
 	save_item(NAME(zeus_light));
 	save_item(NAME(zeus_texbase));
 	save_item(NAME(zeus_quad_size));
-	save_item(NAME(m_useZOffset));
 	save_pointer(NAME(m_waveram), WAVERAM0_WIDTH * WAVERAM0_HEIGHT * 8 / 4);
 	save_pointer(NAME(m_frameColor), WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2);
 	save_pointer(NAME(m_frameDepth), WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2);
@@ -141,8 +140,10 @@ void zeus2_device::device_reset()
 {
 	memset(m_zeusbase, 0, sizeof(m_zeusbase[0]) * 0x80);
 	memset(m_renderRegs, 0, sizeof(m_renderRegs[0]) * 0x50);
+	std::fill(std::begin(zeus_light), std::end(zeus_light), 0.0f);
 
 	m_curUCodeSrc = 0;
+	update_ucode_traits();
 	m_curPalTableSrc = 0;
 	m_palSize = 0;
 	m_yScale = 0;
@@ -151,12 +152,12 @@ void zeus2_device::device_reset()
 	m_fill_depth = 0xffffff;
 	m_texmodeReg = 0;
 	zeus_trans[3] = 0.0f;
-	m_useZOffset = false;
 	m_interpFactor = 0.0f;
 }
 
 void zeus2_device::device_post_load()
 {
+	update_ucode_traits();
 	poly->update_palette();
 }
 
@@ -528,7 +529,7 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 				else {
 					// the microcode is not executed, its address tells which routine it is
 					m_curUCodeSrc = m_zeusbase[0x41];
-					m_useZOffset = false;
+					update_ucode_traits();
 					// Zeus Quad Size
 					if (m_system == THEGRID) {
 						switch (m_curUCodeSrc) {
@@ -544,13 +545,11 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 							break;
 						case 0x00000015d:
 							// pm4nl: mfifo quads no light
-							m_useZOffset = true;
 							zeus_quad_size = 10;
 							if (logit) logerror(" pm4nl quad size %d\n", zeus_quad_size);
 							break;
 						case 0x0000001d5:
 							// pm4nluv: mfifo quads no light (tga and uv variants)
-							m_useZOffset = true;
 							zeus_quad_size = 10;
 							if (logit) logerror(" pm4nluv pm4nl_tga quad size %d\n", zeus_quad_size);
 							break;
@@ -899,6 +898,12 @@ void zeus2_device::load_pal_table(const uint32_t *wavePtr, uint32_t ctrl, int lo
 		logerror("\n");
 	}
 }
+void zeus2_device::update_ucode_traits()
+{
+	bool const grid = m_system == THEGRID;
+	m_ucodeTraits.depth_offset = grid && (m_curUCodeSrc == 0x15d || m_curUCodeSrc == 0x1d5);
+}
+
 /*************************************
  *
  *  Process the FIFO
@@ -1116,51 +1121,24 @@ bool zeus2_device::zeus2_fifo_process(const uint32_t *data, int numwords)
 			}
 			break;
 
-		// 0x1c: thegrid (3 words)
+		// thegrid's 0x1c skips the first value of 0x1b, 0x1d the first two
 		// 0x14: atlantis
+		// 0x1c: crusnexo
 		case 0x14:
-		case 0x1c:
-			if (m_system == THEGRID) {
-				if (numwords < 3)
-					return false;
-				zeus_light[1] = convert_float(data[1]);
-				zeus_light[2] = convert_float(data[2]);
-				if (log_fifo)
-				{
-					log_fifo_command(data, numwords, " -- Set static fade\n");
-					logerror("\t\tlight_vector %8.2f %8.2f %8.2f\n",
-						(double)zeus_light[0], (double)zeus_light[1], (double)zeus_light[2]);
-				}
-				break;
-			}
-			[[fallthrough]];
-		// 0x1b: thegrid
-		// 0x1c: crusnexo (4 words)
 		case 0x1b:
-			if (numwords < 4)
+		case 0x1c:
+		case 0x1d:
+			if (m_system == THEGRID)
+				dataoffs = std::max(int(data[0] >> 24) - 0x1b, 0);
+			if (numwords < 4 - dataoffs)
 				return false;
-			/* extract the translation point from the raw data */
-			zeus_light[0] = convert_float(data[1]);
-			zeus_light[1] = convert_float(data[2]);
-			zeus_light[2] = convert_float(data[3]);
+			for (int i = dataoffs; i < 3; i++)
+				zeus_light[i] = convert_float(data[1 + i - dataoffs]);
 			if (log_fifo)
 			{
 				log_fifo_command(data, numwords, " -- Set light vector\n");
 				logerror("\t\tlight_vector %8.2f %8.2f %8.2f\n",
 					(double)zeus_light[0], (double)zeus_light[1], (double)zeus_light[2]);
-
-			}
-			break;
-
-		// thegrid
-		case 0x1d:
-			if (numwords < 2)
-				return false;
-			zeus_light[2] = convert_float(data[1]);
-			if (log_fifo)
-			{
-				log_fifo_command(data, numwords, " -- Set zoffset\n");
-				logerror("\t\tdata %8.5f\n", (double)convert_float(data[1]));
 			}
 			break;
 
@@ -1546,6 +1524,9 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	// crusn seems to use a different z scale
 	float zRound = (m_state->m_system == m_state->CRUSNEXO) ? 2.0f : 0.5f;
 
+	const zeus2_device::ucode_traits &traits = m_state->m_ucodeTraits;
+	float const zOffset = traits.depth_offset ? m_state->zeus_light[2] : 0.0f;
+
 	float oozBase = 1 << m_state->m_zeusbase[0x6c];
 	for (int i = 0; i < numverts; i++)
 	{
@@ -1563,11 +1544,8 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 
 		clipvert[i].x += xOrigin;
 		clipvert[i].y += yOrigin;
-		// The Grid adds zoffset for objects with no light
-		if (m_state->m_useZOffset)
-			clipvert[i].p[0] += m_state->zeus_light[2];
-
-		clipvert[i].p[0] *= 4096.0f;  // 12.12
+		// 12.12
+		clipvert[i].p[0] = 4096.0f * (clipvert[i].p[0] + zOffset);
 
 		if (LOG_VERTEX && logit)
 			m_state->logerror("\t\t\tTranslated=(%f,%f, %f) scale = %f\n", clipvert[i].x, clipvert[i].y, clipvert[i].p[0], ooz);
