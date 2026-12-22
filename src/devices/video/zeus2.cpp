@@ -1010,7 +1010,7 @@ void zeus2_device::zeus2_pointer_write(uint8_t which, uint32_t value, int logit)
 			break;
 
 		case 0x15:
-			if (logit) logerror("\t(R%02X) = %06X ZBuf Min", which, value);
+			if (logit) logerror("\t(R%02X) = %06X ZBuf Tolerance", which, value);
 			break;
 
 		case 0x40:
@@ -1633,14 +1633,16 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	extra.key_shade = (texmode & 0x10) != 0;
 	extra.texbase = m_state->WAVERAM_BLOCK0(m_state->zeus_texbase);
 	extra.palbase = m_palettes.last().data();
-	extra.zbuf_min = util::sext(m_state->m_renderRegs[0x15], 24) << zeus2_device::DEPTH_EXTRA_BITS;
+	// reg 0x15 is a tolerance added to the depth for the compare, in 13.11; the scale is a guess
+	extra.depth_bias = util::sext(m_state->m_renderRegs[0x15], 24) * (2 << zeus2_device::DEPTH_EXTRA_BITS);
+	// reg 0x14 bit 5 disables the depth test and bit 6 depth writes
 	extra.depth_test_enable = !(m_state->m_renderRegs[0x14] & 0x000020);
-	extra.depth_write_enable = !(m_state->m_renderRegs[0x14] & 0x001000);
+	extra.depth_write_enable = !(m_state->m_renderRegs[0x14] & 0x000040);
 	extra.depth_clear_enable = (m_state->m_renderRegs[0x14] & 0x000c00);
+	extra.depth_at_center = BIT(m_state->m_renderRegs[0x14], 14);
 	// reg 0x40 bit 17 turns the pixel ALU on
 	// bits 8-15 pick the destination factor, 0x02 for reg 0x0d
-	// 0x021e0e blends by the texel's alpha, which only texture type 2 has; guess
-	extra.blend_enable = ((m_state->m_renderRegs[0x40] & 0x02ff00) == 0x020200 || (m_state->m_renderRegs[0x40] == 0x021e0e && (texmode & 0x3) == 2));
+	extra.blend_enable = (m_state->m_renderRegs[0x40] & 0x02ff00) == 0x020200;
 	// bits 0-7 pick what scales the texel, 0x02 for reg 0x0c and 0x04 for unity
 	// regs 0x0c and 0x0d are 1.8 fixed point, clamped to 0x100 for scale8()
 	extra.srcAlpha = ((m_state->m_renderRegs[0x40] & 0xff) == 0x04) ? 0x100 : std::min<uint32_t>(m_state->m_renderRegs[0x0c], 0x100);
@@ -1719,7 +1721,7 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 *  Rasterizers
 *************************************/
 
-// Blend srcColor into a frame buffer pixel and update depth; shared by the solid-fill and textured paths.
+// blend srcColor into a pixel and update its depth
 static inline void ATTR_FORCE_INLINE zeus2_write_pixel(uint32_t &colorpix, int32_t &depthpix, rgb_t srcColor,
 	bool blend_enable, int32_t srcAlpha, int32_t dstAlpha, bool depth_write_enable, int32_t depthVal)
 {
@@ -1757,7 +1759,7 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 	uint32_t addr = object.frame_base + (scanline << object.frame_shift);
 	int32_t *depthptr = &m_state->m_frameDepth[addr];
 	uint32_t *colorptr = &m_state->m_frameColor[addr];
-	int32_t curDepthVal;
+	int32_t curDepthVal, cmpDepthVal;
 
 	if (extent.startx >= extent.stopx)
 		return;
@@ -1766,36 +1768,33 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 	// the left edge's values land on the first pixel; the step along the row is at most 1/2
 	const double first = std::floor(l.x);
 	const double step = 1.0 / std::max(std::floor(r.x) - first, 2.0);
+	// reg 0x14 bit 14 corrects depth for the edge's fraction of a pixel; guess
+	const double zfirst = object.depth_at_center ? l.x - 0.5 : first;
 	// texel n is centered on n + 0.5, so the filter starts half a texel (0x80 in 8.8) back
 	const float half = object.point_sample ? 0.0f : 128.0f;
 
 	for (x = extent.startx; x < extent.stopx; x++)
 	{
 		const double t = (x - first) * step;
-		const double z = l.z + t * (double(r.z) - l.z);
+		const double z = l.z + (x - zfirst) * step * (double(r.z) - l.z);
 		const float curu_f = float(l.u + t * (double(r.u) - l.u)) - half;
 		const float curv_f = float(l.v + t * (double(r.v) - l.v)) - half;
-		const int32_t curz = int32_t(std::clamp(z, -2e9, 2e9));
+		const int32_t curz = int32_t(std::clamp(z, -1e9, 1e9));     // leaves room for depth_bias
 		const int32_t curu = int32_t(curu_f);
 		const int32_t curv = int32_t(curv_f);
 
 		if (object.depth_clear_enable)
 		{
-			curDepthVal = 0xffffff << zeus2_device::DEPTH_EXTRA_BITS;
+			curDepthVal = cmpDepthVal = 0xffffff << zeus2_device::DEPTH_EXTRA_BITS;
 		}
 		else
 		{
-			// Render reg 0x15 is a floor on the depth value, not a per-object bias
-			curDepthVal = std::max(curz, object.zbuf_min);
+			curDepthVal = std::max(curz, 0);
+			cmpDepthVal = std::max(curz + object.depth_bias, 0);
 		}
-		if (curDepthVal < 0)
-			curDepthVal = 0;
 		bool depth_pass = true;
-		if (object.depth_test_enable)
-		{
-			if (curDepthVal > depthptr[x])
-				depth_pass = false;
-		}
+		if (object.depth_test_enable && cmpDepthVal > depthptr[x])
+			depth_pass = false;
 		if (depth_pass)
 		{
 			int u0 = (curu >> 8);
@@ -1842,9 +1841,10 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 					filtered.scale8(srcAlpha);
 					filtered += dstColor.scale8(dstAlpha);
 					colorptr[x] = filtered;
-					if (depth_write_enable)
-						depthptr[x] = curDepthVal;
 				}
+				// a transparent texel still writes its depth
+				if (depth_write_enable)
+					depthptr[x] = curDepthVal;
 			}
 			else if (object.point_sample)
 			{

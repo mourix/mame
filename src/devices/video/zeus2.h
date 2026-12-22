@@ -68,10 +68,11 @@ struct zeus2_poly_extra_data
 	bool            solid_color_enable;
 	bool            solid_enable;
 	bool            blend_enable;
-	int32_t         zbuf_min;
+	int32_t         depth_bias;         // 12.16
 	bool            depth_test_enable;
 	bool            depth_write_enable;
 	bool            depth_clear_enable;
+	bool            depth_at_center;
 	bool            point_sample;
 	bool            key_shade;
 
