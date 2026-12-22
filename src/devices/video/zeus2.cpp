@@ -1732,6 +1732,11 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	// regs 0x0c and 0x0d are 1.8 fixed point, clamped to 0x100 for scale8()
 	extra.srcAlpha = ((m_state->m_renderRegs[0x40] & 0xff) == 0x04) ? 0x100 : std::min<uint32_t>(m_state->m_renderRegs[0x0c], 0x100);
 	extra.dstAlpha = std::min<uint32_t>(m_state->m_renderRegs[0x0d], 0x100);
+	// reg 0x40 bit 23 mixes in the object color, through regs 0x44 and 0x48; guess
+	extra.object_color_enable = BIT(m_state->m_renderRegs[0x40], 23);
+	// without it, bits 8-15 at 0x44 add the object color times the light
+	extra.object_color_add = (m_state->m_renderRegs[0x40] & 0x82ff00) == 0x024400;
+	extra.object_color = m_state->m_renderRegs[0x0b] & 0xffffff;
 	extra.texture_alpha = false;
 	extra.texture_rgb555 = false;
 	render_delegate callback(&zeus2_renderer::render_poly_8bit<zeus2_device::get_texel_8bit_4x2>, this);
@@ -1812,6 +1817,29 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 /*************************************
 *  Rasterizers
 *************************************/
+
+// texel * light + mix(texel, object, light) * light; guess
+// light has 0x200 as unity here, as the mode also sets reg 0x40 bit 10
+static inline rgb_t ATTR_FORCE_INLINE zeus2_mix_object_color(rgb_t texel, rgb_t object, int32_t light)
+{
+	auto const mix =
+			[light] (int32_t t, int32_t o)
+			{
+				return uint8_t(std::clamp((t * light * (0x400 - light) + o * light * light) >> 18, 0, 255));
+			};
+	return rgb_t(mix(texel.r(), object.r()), mix(texel.g(), object.g()), mix(texel.b(), object.b()));
+}
+
+// (texel + object) * light
+static inline rgb_t ATTR_FORCE_INLINE zeus2_add_object_color(rgb_t texel, rgb_t object, int32_t light)
+{
+	auto const add =
+			[light] (int32_t t, int32_t o)
+			{
+				return uint8_t(std::clamp(((t + o) * light) >> 8, 0, 255));
+			};
+	return rgb_t(add(texel.r(), object.r()), add(texel.g(), object.g()), add(texel.b(), object.b()));
+}
 
 // blend srcColor into a pixel and update its depth
 static inline void ATTR_FORCE_INLINE zeus2_write_pixel(uint32_t &colorpix, int32_t &depthpix, rgb_t srcColor,
@@ -1962,7 +1990,18 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 				srcColor = solidColor;
 			if (draw)
 			{
-				zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, (curi + 0x80) >> 8, object.blend_enable,
+				int32_t intensity = (curi + 0x80) >> 8;
+				if (object.object_color_enable)
+				{
+					srcColor = zeus2_mix_object_color(srcColor, object.object_color, intensity);
+					intensity = 0x100;
+				}
+				else if (object.object_color_add)
+				{
+					srcColor = zeus2_add_object_color(srcColor, object.object_color, intensity);
+					intensity = 0x100;
+				}
+				zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, intensity, object.blend_enable,
 					srcAlpha, dstAlpha, depth_write_enable, curDepthVal);
 			}
 		}

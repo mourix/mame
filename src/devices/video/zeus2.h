@@ -60,6 +60,9 @@ struct zeus2_poly_extra_data
 	uint16_t        texwidth;
 	uint32_t        srcAlpha;
 	uint32_t        dstAlpha;
+	bool            object_color_enable;
+	bool            object_color_add;
+	rgb_t           object_color;
 	// Render window latched here because rendering is deferred and mwskins moves it mid-frame
 	uint32_t        frame_base;
 	uint32_t        frame_shift;
