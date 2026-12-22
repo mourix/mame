@@ -126,6 +126,9 @@ void zeus2_device::device_start()
 	save_pointer(NAME(m_frameDepth), WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2);
 	save_item(NAME(m_pal_table));
 	save_item(NAME(m_interpFactor));
+	save_item(NAME(m_lightTable));
+	save_item(NAME(m_lightTableBase));
+	save_item(NAME(m_lightTableSize));
 	save_item(NAME(m_curUCodeSrc));
 	save_item(NAME(m_curPalTableSrc));
 	save_item(NAME(m_texmodeReg));
@@ -142,6 +145,8 @@ void zeus2_device::device_reset()
 {
 	memset(m_zeusbase, 0, sizeof(m_zeusbase[0]) * 0x80);
 	memset(m_renderRegs, 0, sizeof(m_renderRegs[0]) * 0x50);
+	std::fill(std::begin(m_lightTable), std::end(m_lightTable), 0);
+	m_lightTableBase = m_lightTableSize = 0;
 	std::fill(std::begin(zeus_light), std::end(zeus_light), 0.0f);
 
 	m_curUCodeSrc = 0;
@@ -525,8 +530,7 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 				if (logit)
 					logerror("\t-- ucode load: control: %08X addr: %08X", m_zeusbase[0x40], m_zeusbase[0x41]);
 				if (((m_zeusbase[0x40] >> 24) & 0xff) >= 0xc0) {
-					// Light table load
-					if (logit) logerror("\t-- light table loaded");
+					load_light_table(waveram0_ptr_from_expanded_addr(m_zeusbase[0x41]), m_zeusbase[0x40], logit);
 				}
 				else {
 					// the microcode is not executed, its address tells which routine it is
@@ -900,12 +904,28 @@ void zeus2_device::load_pal_table(const uint32_t *wavePtr, uint32_t ctrl, int lo
 		logerror("\n");
 	}
 }
+
+// ucode pages 0xc0 and up hold the light table, as IEEE floats
+void zeus2_device::load_light_table(const uint32_t *wavePtr, uint32_t ctrl, int logit)
+{
+	uint32_t const count = ctrl & 0xffff;
+	uint32_t const addr = (((ctrl >> 24) & 0xff) - 0xc0) << 1;
+	for (uint32_t i = 0; i <= count * 2 + 1 && addr + i < std::size(m_lightTable); i++)
+		m_lightTable[addr + i] = WAVERAM_READ32(wavePtr, i);
+	m_lightTableBase = addr;
+	m_lightTableSize = (count + 1) * 2;
+	if (logit)
+		logerror("\t-- light table loaded");
+}
+
 void zeus2_device::update_ucode_traits()
 {
 	bool const grid = m_system == THEGRID;
 	m_ucodeTraits.depth_offset = grid && (m_curUCodeSrc == 0x15d || m_curUCodeSrc == 0x1d5);
 	m_ucodeTraits.limit_y = grid && m_curUCodeSrc == 0x0b3;
 	m_ucodeTraits.exact_slopes = grid && (m_curUCodeSrc == 0x0b3 || m_curUCodeSrc == 0x266);
+	m_ucodeTraits.fade_light_by_z = grid && m_curUCodeSrc == 0x0b3;
+	m_ucodeTraits.scale_light = m_system == CRUSNEXO && m_curUCodeSrc == 0x29b;
 	m_ucodeTraits.far_depth = m_system == CRUSNEXO && m_curUCodeSrc == 0x324;
 }
 
@@ -1384,6 +1404,12 @@ static inline bool zeus_apply_color_key(uint8_t &t0, uint8_t &t1, uint8_t &t2, u
 	return true;
 }
 
+// reg 0x66 holds the exponent of the vertex scale, 0x8e for unity
+float zeus2_renderer::zeus2_vertex_scale() const
+{
+	return std::ldexp(1.0f, int(m_state->m_zeusbase[0x66] - 0x8e));
+}
+
 // Apply the reg 0x66 scale and the model matrix; fScale is passed so the quad path computes it once.
 void zeus2_renderer::zeus2_transform_vertex(vertex_t &vert, float fScale, uint32_t texdata, int logit)
 {
@@ -1480,8 +1506,7 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 		vert[3].p[2] = (databuffer[5] >> 20) & 0x3ff;
 	}
 
-	int intScale = m_state->m_zeusbase[0x66] - 0x8e;
-	float fScale = pow(2.0f, intScale);
+	float const fScale = zeus2_vertex_scale();
 	int intUVScale = m_state->m_zeusbase[0x68] - 0x9d;
 	float uvScale = pow(2.0f, intUVScale);
 	for (int i = 0; i < 4; i++)
@@ -1493,6 +1518,7 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 		vert[i].p[2] += int16_t(texdata >> 16);
 		vert[i].p[1] *= 256.0f;
 		vert[i].p[2] *= 256.0f;
+		vert[i].p[3] = 256.0f;      // unity
 
 		if (LOG_VERTEX && logit)
 		{
@@ -1501,7 +1527,61 @@ void zeus2_renderer::zeus2_draw_quad(const uint32_t *databuffer, uint32_t texdat
 				int(vert[i].p[1] / 256.0f), int(vert[i].p[2] / 256.0f));
 		}
 	}
+	// quads are unlit with the pixel ALU off
+	bool const lit = BIT(m_state->m_renderRegs[0x40], 17);
+	// quad size 14 holds vertex normals, two of 3x10 signed bits interleaved in each 64-bit word
+	if (lit && m_state->zeus_quad_size == 14)
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			uint32_t const lo = databuffer[10 + (i & 2)], hi = databuffer[11 + (i & 2)];
+			vert[i].p[3] = zeus2_light_intensity(
+				(i & 1) ? util::sext(lo >> 10, 10) : util::sext(lo, 10),
+				(i & 1) ? util::sext(hi, 10)       : util::sext(lo >> 20, 10),
+				(i & 1) ? util::sext(hi >> 20, 10) : util::sext(hi >> 10, 10));
+		}
+	}
+	// quad size 12 holds baked light, 10 bits per vertex at full scale 512
+	if (lit && m_state->zeus_quad_size == 12)
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			uint32_t const v = (databuffer[10 + (i >> 1)] >> ((i & 1) ? 16 : 0)) & 0x3ff;
+			float fade = 1.0f;
+			if (m_state->m_ucodeTraits.fade_light_by_z)
+				fade = std::max((m_state->zeus_light[1] - (std::max(vert[i].p[0], 0.0f) + 0.5f)) * m_state->zeus_light[2], 0.0f);
+			else if (m_state->m_ucodeTraits.scale_light)
+				fade = m_state->zeus_light[2];
+			vert[i].p[3] = float(v) * 256.0f / zeus2_light_unity() * fade;
+		}
+	}
 	zeus2_render_poly(vert, 4, texdata, logit);
+}
+
+// reg 0x40 bit 10 doubles the light; guess
+float zeus2_renderer::zeus2_light_unity() const
+{
+	return BIT(m_state->m_renderRegs[0x40], 10) ? 256.0f : 512.0f;
+}
+
+float zeus2_renderer::zeus2_light_intensity(float nx, float ny, float nz)
+{
+	if (!m_state->m_lightTableSize)
+		return 256.0f;
+
+	float const *lv = m_state->zeus_light;
+	float const vx = nx * m_state->zeus_matrix[0][0] + ny * m_state->zeus_matrix[0][1] + nz * m_state->zeus_matrix[0][2];
+	float const vy = nx * m_state->zeus_matrix[1][0] + ny * m_state->zeus_matrix[1][1] + nz * m_state->zeus_matrix[1][2];
+	float const vz = nx * m_state->zeus_matrix[2][0] + ny * m_state->zeus_matrix[2][1] + nz * m_state->zeus_matrix[2][2];
+	float const dot = vx * lv[0] + vy * lv[1] + vz * lv[2];
+
+	// reg 0x66 scales the normal as it does a vertex; a dot of 512 is full scale, and a larger one wraps
+	int const idx = int(std::floor(dot * zeus2_vertex_scale() / 8.0f)) & 0x7f;
+	bool const packed = m_state->m_lightTableSize != 0x80;
+	uint32_t ent = m_state->m_lightTable[(m_state->m_lightTableBase + (packed ? (idx >> 1) : idx)) & 0x7f];
+	if (packed)     // two entries per word, the high halves of the floats
+		ent = BIT(idx, 0) ? (ent & 0xffff0000) : (ent << 16);
+	return std::bit_cast<float>(ent) * 256.0f / zeus2_light_unity();
 }
 
 // thegrid's trimesh ucode pm3dli sends one vertex per 8-word record.  Commands 0xa7 and 0xaf
@@ -1511,19 +1591,22 @@ void zeus2_renderer::zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t
 {
 	vertex_t vert;
 
-	// The record carries the vertex twice, the second pose as a delta, blended by the interp
-	// factor from FIFO command 0xb7.
-	float t = m_state->m_interpFactor;
+	// Each record holds the vertex twice, the second pose as a delta, and the light table gets a
+	// normal for each; the interp factor from FIFO command 0xb7 blends the pair.
+	float const t = m_state->m_interpFactor;
 	vert.x    = (int16_t)(databuffer[2] >> 16) + t * (int16_t)(databuffer[4] >> 16);
 	vert.y    = (int16_t)databuffer[3]         + t * (int16_t)databuffer[5];
 	vert.p[0] = (int16_t)(databuffer[3] >> 16) + t * (int16_t)(databuffer[5] >> 16);
+
+	float const na = zeus2_light_intensity(util::sext(databuffer[6], 10), util::sext(databuffer[6] >> 20, 10), util::sext(databuffer[7] >> 10, 10));
+	float const nb = zeus2_light_intensity(util::sext(databuffer[6] >> 10, 10), util::sext(databuffer[7], 10), util::sext(databuffer[7] >> 20, 10));
+	vert.p[3] = BIT(m_state->m_renderRegs[0x40], 17) ? na + t * (nb - na) : 256.0f;
 
 	// u and v are already 8.8 texels here, so the reg 0x68 scale the quad fields need does not apply
 	vert.p[1] = float(databuffer[1] & 0xffff);
 	vert.p[2] = float(databuffer[1] >> 16) + float(int16_t(texdata >> 16)) * 256.0f;
 
-	int intScale = m_state->m_zeusbase[0x66] - 0x8e;
-	zeus2_transform_vertex(vert, pow(2.0f, intScale), texdata, logit);
+	zeus2_transform_vertex(vert, zeus2_vertex_scale(), texdata, logit);
 
 	if (cmd == 0xa7)
 		m_meshvert[0] = m_meshvert[2];
@@ -1551,7 +1634,8 @@ static void zeus2_crossings(const zeus2_poly_extra_data &object, float y, zeus2_
 		// the last row of an edge takes the lower vertex, where the next edge starts
 		const float dy = y - e.ytop;
 		const zeus2_crossing p = (y == e.ybot) ? e.bottom : zeus2_crossing{
-				e.top.x + dy * e.step.x, e.top.u + dy * e.step.u, e.top.v + dy * e.step.v, e.top.z + dy * e.step.z };
+				e.top.x + dy * e.step.x, e.top.u + dy * e.step.u, e.top.v + dy * e.step.v,
+				e.top.z + dy * e.step.z, e.top.l + dy * e.step.l };
 		if (p.x < left.x)
 			left = p;
 		if (p.x > right.x)
@@ -1644,7 +1728,7 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	// reg 0x40 bit 17 turns the pixel ALU on
 	// bits 8-15 pick the destination factor, 0x02 for reg 0x0d
 	extra.blend_enable = (m_state->m_renderRegs[0x40] & 0x02ff00) == 0x020200;
-	// bits 0-7 pick what scales the texel, 0x02 for reg 0x0c and 0x04 for unity
+	// bits 0-7 pick what scales the texel, 0x02 for reg 0x0c and 0x04 for the light
 	// regs 0x0c and 0x0d are 1.8 fixed point, clamped to 0x100 for scale8()
 	extra.srcAlpha = ((m_state->m_renderRegs[0x40] & 0xff) == 0x04) ? 0x100 : std::min<uint32_t>(m_state->m_renderRegs[0x0c], 0x100);
 	extra.dstAlpha = std::min<uint32_t>(m_state->m_renderRegs[0x0d], 0x100);
@@ -1677,6 +1761,13 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		break;
 	}
 
+	// reg 0x0c takes the place of the light
+	if (extra.blend_enable && (m_state->m_renderRegs[0x40] & 0xff) == 0x02)
+	{
+		for (int i = 0; i < numverts; i++)
+			vert[i].p[3] = 256.0f;
+	}
+
 	extra.numedges = 0;
 	for (int i = 0; i < numverts; i++)
 	{
@@ -1691,10 +1782,10 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		float const oody = 1.0f / std::max(slopey[i1] - slopey[i0], 1.0f);
 		e.ytop = v0.y;
 		e.ybot = v1.y;
-		e.top = { v0.x, v0.p[1], v0.p[2], v0.p[0] };
-		e.bottom = { v1.x, v1.p[1], v1.p[2], v1.p[0] };
+		e.top = { v0.x, v0.p[1], v0.p[2], v0.p[0], v0.p[3] };
+		e.bottom = { v1.x, v1.p[1], v1.p[2], v1.p[0], v1.p[3] };
 		e.step = { (v1.x - v0.x) * oody, (v1.p[1] - v0.p[1]) * oody, (v1.p[2] - v0.p[2]) * oody,
-				(v1.p[0] - v0.p[0]) * oody };
+				(v1.p[0] - v0.p[0]) * oody, (v1.p[3] - v0.p[3]) * oody };
 	}
 
 	// a row draws every pixel its span touches, top and bottom rows included
@@ -1724,8 +1815,15 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 
 // blend srcColor into a pixel and update its depth
 static inline void ATTR_FORCE_INLINE zeus2_write_pixel(uint32_t &colorpix, int32_t &depthpix, rgb_t srcColor,
-	bool blend_enable, int32_t srcAlpha, int32_t dstAlpha, bool depth_write_enable, int32_t depthVal)
+	int32_t intensity, bool blend_enable, int32_t srcAlpha, int32_t dstAlpha, bool depth_write_enable, int32_t depthVal)
 {
+	// the light can exceed unity, so saturate per channel
+	if (intensity != 0x100)
+	{
+		srcColor = rgb_t(std::clamp((srcColor.r() * intensity) >> 8, 0, 255),
+			std::clamp((srcColor.g() * intensity) >> 8, 0, 255),
+			std::clamp((srcColor.b() * intensity) >> 8, 0, 255));
+	}
 	if (blend_enable) {
 		// If src alpha is 0 don't write
 		if (srcAlpha == 0x00)
@@ -1779,6 +1877,8 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 		const double z = l.z + (x - zfirst) * step * (double(r.z) - l.z);
 		const float curu_f = float(l.u + t * (double(r.u) - l.u)) - half;
 		const float curv_f = float(l.v + t * (double(r.v) - l.v)) - half;
+		// light with 8 extra fraction bits
+		const int32_t curi = int32_t((l.l + t * (double(r.l) - l.l)) * 256.0);
 		const int32_t curz = int32_t(std::clamp(z, -1e9, 1e9));
 		const int32_t curu = int32_t(curu_f);
 		const int32_t curv = int32_t(curv_f);
@@ -1862,7 +1962,7 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 				srcColor = solidColor;
 			if (draw)
 			{
-				zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, object.blend_enable,
+				zeus2_write_pixel(colorptr[x], depthptr[x], srcColor, (curi + 0x80) >> 8, object.blend_enable,
 					srcAlpha, dstAlpha, depth_write_enable, curDepthVal);
 			}
 		}

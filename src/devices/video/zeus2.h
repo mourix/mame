@@ -38,10 +38,10 @@
 
 class zeus2_device;
 
-// where a row crosses the outline, and the values there; z is eye z in 12.16
+// where a row crosses the outline, and the values there; z is eye z in 12.16, l the light
 struct zeus2_crossing
 {
-	float           x, u, v, z;
+	float           x, u, v, z, l;
 };
 
 struct zeus2_edge
@@ -96,6 +96,9 @@ public:
 	void update_palette();
 
 private:
+	float zeus2_light_intensity(float nx, float ny, float nz);
+	float zeus2_light_unity() const;
+	float zeus2_vertex_scale() const;
 	void zeus2_transform_vertex(vertex_t &vert, float fScale, uint32_t texdata, int logit);
 	void zeus2_render_poly(vertex_t *vert, int numverts, uint32_t texdata, int logit);
 
@@ -149,6 +152,9 @@ public:
 	std::unique_ptr<int32_t[]> m_frameDepth;   // 12.16, the low four bits at the top of the host word; guess
 	uint32_t m_pal_table[0x100];
 	float m_interpFactor;
+	uint32_t m_lightTable[0x80];
+	uint32_t m_lightTableBase;
+	uint32_t m_lightTableSize;
 	uint32_t m_curUCodeSrc;
 	// how the loaded microcode routine differs from the common one
 	struct ucode_traits
@@ -156,6 +162,8 @@ public:
 		bool depth_offset = false;   // thegrid adds the third word of the light vector to the depth
 		bool limit_y = false;
 		bool exact_slopes = false;   // edge slopes take y before it is rounded
+		bool fade_light_by_z = false;
+		bool scale_light = false;   // baked light is scaled by the cross-fade level
 		bool far_depth = false;   // the depth is a constant 4095.9375
 	};
 	ucode_traits m_ucodeTraits;
@@ -225,6 +233,7 @@ private:
 	void zeus2_pointer_write(uint8_t which, uint32_t value, int logit);
 	void load_pal_table(const uint32_t *wavePtr, uint32_t ctrl, int logit);
 	void update_ucode_traits();
+	void load_light_table(const uint32_t *wavePtr, uint32_t ctrl, int logit);
 	void zeus2_draw_model(uint32_t baseaddr, uint16_t count, int logit);
 	void log_fifo_command(const uint32_t *data, int numwords, const char *suffix);
 
