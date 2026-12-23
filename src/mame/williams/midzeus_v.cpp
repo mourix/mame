@@ -1139,7 +1139,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 
 		vert[i].x = x;
 		vert[i].y = y;
-		vert[i].p[0] = z;
+		vert[i].p[0] = int32_t(z); // 16.16, wraps past 32767
 		vert[i].p[1] = u << ushift;
 		vert[i].p[2] = v << vshift;
 		if (long_fmt)
@@ -1306,11 +1306,12 @@ static bool zeus_apply_color_key(uint8_t (&texels)[4], int32_t curu, int32_t cur
 
 void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, const mz_poly_extra_data& object, int threadid)
 {
-	int32_t curz = extent.param[0].start;
+	// view z is 16.16 and reaches past 32767
+	int64_t curz = extent.param[0].start;
 	int32_t curu = extent.param[1].start;
 	int32_t curv = extent.param[2].start;
 	int32_t curi = extent.param[3].start;
-	int32_t const dzdx = extent.param[0].dpdx;
+	int64_t const dzdx = extent.param[0].dpdx;
 	int32_t const dudx = extent.param[1].dpdx;
 	int32_t const dvdx = extent.param[2].dpdx;
 	int32_t const didx = extent.param[3].dpdx;
@@ -1322,10 +1323,7 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 	for (uint32_t x = extent.startx; x < extent.stopx; x++)
 	{
 		uint16_t *depthptr = WAVERAM_PTRDEPTH(m_state.m_zeus_renderbase, scanline, x);
-		int32_t depth = (curz >> 16) + object.zoffset;
-
-		if (depth > 0x7fff)
-			depth = 0x7fff;
+		int32_t const depth = int32_t(std::min<int64_t>((curz >> 16) + object.zoffset, 0x7fff));
 
 		// light in 12.20 is b * b / 0x10000, or b / 0x100 under OPAQUE3, shifted left by reg 0x04 bits 1:0
 		uint32_t const lbyte = curi >> 8;
