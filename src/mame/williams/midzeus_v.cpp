@@ -1460,6 +1460,7 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 				uint32_t const srcg = src.g();
 				uint32_t const srcb = src.b();
 
+				uint16_t dst = 0;
 				uint32_t dstr = 0;
 				uint32_t dstg = 0;
 				uint32_t dstb = 0;
@@ -1474,7 +1475,7 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 				// Destination enable?
 				if (object.blend & 0x00800000)
 				{
-					uint16_t const dst = WAVERAM_READPIX(m_state.m_zeus_renderbase, scanline, x);
+					dst = WAVERAM_READPIX(m_state.m_zeus_renderbase, scanline, x);
 
 					dstr = (dst >> 10) & 0x1f;
 					dstg = (dst >> 5) & 0x1f;
@@ -1551,9 +1552,10 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 					case BLEND_MUL1:
 					{
-						outr = (((srcr * (srca << 1)) >> 8) * dstr) >> 8;
-						outg = (((srcg * (srca << 1)) >> 8) * dstg) >> 8;
-						outb = (((srcb * (srca << 1)) >> 8) * dstb) >> 8;
+						// the destination enters the multiply as its 5-bit value
+						outr = (((srcr * (srca << 1)) >> 8) * ((dst >> 10) & 0x1f)) >> 5;
+						outg = (((srcg * (srca << 1)) >> 8) * ((dst >> 5) & 0x1f)) >> 5;
+						outb = (((srcb * (srca << 1)) >> 8) * (dst & 0x1f)) >> 5;
 						break;
 					}
 					default:
