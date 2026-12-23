@@ -1424,9 +1424,11 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 					case BLEND_OPAQUE3:
 					{
-						outr = (srcr * light) >> 20;
-						outg = (srcg * light) >> 20;
-						outb = (srcb * light) >> 20;
+						// fades linearly to black at depth 0x8000
+						uint32_t const faded = uint32_t((uint64_t(light) * (0x8000 - std::max(depth, 0))) >> 15);
+						outr = (srcr * faded) >> 20;
+						outg = (srcg * faded) >> 20;
+						outb = (srcb * faded) >> 20;
 						break;
 					}
 
@@ -1440,10 +1442,12 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 					case BLEND_OPAQUE5:
 					{
-						// TODO: Fog factor?
-						outr = (srcr * srca) >> 8;
-						outg = (srcg * srca) >> 8;
-						outb = (srcb * srca) >> 8;
+						// reg 0x4e is three per-channel 1.7 fixed point bytes, faded linearly by depth three times
+						uint32_t const fade = 0x8000 - std::max(depth, 0);
+						uint32_t const fog = (((fade * fade) >> 15) * fade) >> 15;
+						outr = (srcr * ((object.alpha >> 16) & 0xff) * fog) >> 22;
+						outg = (srcg * ((object.alpha >> 8) & 0xff) * fog) >> 22;
+						outb = (srcb * (object.alpha & 0xff) * fog) >> 22;
 						break;
 					}
 
