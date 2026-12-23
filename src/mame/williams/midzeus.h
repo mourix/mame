@@ -42,6 +42,8 @@ struct mz_poly_extra_data
 	bool            depth_test_enable = false;
 	bool            depth_write_enable = false;
 	uint8_t         colorshift = 0;
+	int32_t         uhalf = 0;
+	int32_t         vhalf = 0;
 	uint32_t        blend = 0;
 	uint8_t         (*get_texel)(const void *, int, int, int);
 };

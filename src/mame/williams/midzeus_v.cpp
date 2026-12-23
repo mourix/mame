@@ -1266,6 +1266,8 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	extra.depth_test_enable = !(m_state.m_zeusbase[0x04] & 0x800);
 	extra.depth_write_enable = m_state.m_zeusbase[0x04] & 0x200;
 	extra.colorshift = m_state.m_zeusbase[0x04] & 3;
+	extra.uhalf = (m_state.m_zeusbase[0x04] & 0x30) ? 0x80 : 0;
+	extra.vhalf = (m_state.m_zeusbase[0x04] & 0xc0) ? 0x80 : 0;
 	extra.transcolor = ((ctrl_word >> 16) & 1) ? 0 : 0x100;
 	extra.palbase = m_state.waveram0_ptr_from_block_addr(m_state.m_zeus_palbase);
 
@@ -1387,8 +1389,9 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 	for (uint32_t x = extent.startx; x < extent.stopx; x++)
 	{
-		int32_t const curu = int32_t(stepu >> 16);
-		int32_t const curv = int32_t(stepv >> 16);
+		// an axis in sub-texel units (reg 0x04 bits 4-5, 6-7) samples half a texel back
+		int32_t const curu = std::max<int32_t>(int32_t(stepu >> 16) - object.uhalf, 0);
+		int32_t const curv = std::max<int32_t>(int32_t(stepv >> 16) - object.vhalf, 0);
 		int32_t const curi = int32_t(stepi >> 16);
 		uint16_t *depthptr = WAVERAM_PTRDEPTH(m_state.m_zeus_renderbase, scanline, x);
 		int32_t const depth = int32_t(std::min<int64_t>((curz >> 16) + object.zoffset, 0x7fff));
