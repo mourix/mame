@@ -135,10 +135,10 @@ inline void *midzeus_state::waveram1_ptr_from_expanded_addr(uint32_t addr)
 	return WAVERAM_BLOCK1(blocknum);
 }
 
-inline void *midzeus_state::waveram0_ptr_from_texture_addr(uint32_t addr, int width)
+inline uint32_t midzeus_state::waveram0_offset_from_texture_addr(uint32_t addr, int width)
 {
 	uint32_t const blocknum = (((addr & ~1) * width) / 8) % (WAVERAM0_WIDTH * WAVERAM0_HEIGHT);
-	return WAVERAM_BLOCK0(blocknum);
+	return blocknum * 8;
 }
 
 
@@ -196,36 +196,38 @@ inline void midzeus_state::waveram_plot_check_depth_nowrite(int y, int x, uint16
  *
  *************************************/
 
+// base is a byte offset in waveram0; the address wraps at the end of the bank
+
 // 4x2 block size
-static inline uint8_t get_texel_4bit(const void *base, int y, int x, int width)
+static inline uint8_t get_texel_4bit(const void *ram, uint32_t base, int y, int x, int width)
 {
-	uint32_t const byteoffs = (y / 2) * (width * 2) + ((x / 8) << 3) + ((y & 1) << 2) + ((x / 2) & 3);
-	return (WAVERAM_READ8(base, byteoffs) >> (4 * (x & 1))) & 0x0f;
+	uint32_t const byteoffs = base + (y / 2) * (width * 2) + ((x / 8) << 3) + ((y & 1) << 2) + ((x / 2) & 3);
+	return (WAVERAM_READ8(ram, byteoffs % WAVERAM0_BYTES) >> (4 * (x & 1))) & 0x0f;
 }
 
-static inline uint8_t get_texel_8bit(const void *base, int y, int x, int width)
+static inline uint8_t get_texel_8bit(const void *ram, uint32_t base, int y, int x, int width)
 {
-	uint32_t const byteoffs = (y / 2) * (width * 2) + ((x / 4) << 3) + ((y & 1) << 2) + (x & 3);
-	return WAVERAM_READ8(base, byteoffs);
+	uint32_t const byteoffs = base + (y / 2) * (width * 2) + ((x / 4) << 3) + ((y & 1) << 2) + (x & 3);
+	return WAVERAM_READ8(ram, byteoffs % WAVERAM0_BYTES);
 }
 
 // 2x2 block size
-static inline uint8_t get_texel_alt_2bit(const void *base, int y, int x, int width)
+static inline uint8_t get_texel_alt_2bit(const void *ram, uint32_t base, int y, int x, int width)
 {
-	uint32_t const byteoffs = (y / 4) * (width * 4) + ((x / 8) << 3) + ((y & 3) << 1) + ((x / 4) & 1);
-	return (WAVERAM_READ8(base, byteoffs) >> (2 * (x & 3))) & 0x03;
+	uint32_t const byteoffs = base + (y / 4) * (width * 4) + ((x / 8) << 3) + ((y & 3) << 1) + ((x / 4) & 1);
+	return (WAVERAM_READ8(ram, byteoffs % WAVERAM0_BYTES) >> (2 * (x & 3))) & 0x03;
 }
 
-static inline uint8_t get_texel_alt_4bit(const void *base, int y, int x, int width)
+static inline uint8_t get_texel_alt_4bit(const void *ram, uint32_t base, int y, int x, int width)
 {
-	uint32_t const byteoffs = (y / 4) * (width * 4) + ((x / 4) << 3) + ((y & 3) << 1) + ((x / 2) & 1);
-	return (WAVERAM_READ8(base, byteoffs) >> (4 * (x & 1))) & 0x0f;
+	uint32_t const byteoffs = base + (y / 4) * (width * 4) + ((x / 4) << 3) + ((y & 3) << 1) + ((x / 2) & 1);
+	return (WAVERAM_READ8(ram, byteoffs % WAVERAM0_BYTES) >> (4 * (x & 1))) & 0x0f;
 }
 
-static inline uint8_t get_texel_alt_8bit(const void *base, int y, int x, int width)
+static inline uint8_t get_texel_alt_8bit(const void *ram, uint32_t base, int y, int x, int width)
 {
-	uint32_t const byteoffs =  (y / 4) * (width * 4) + ((x / 2) << 3) + ((y & 3) << 1) + (x & 1);
-	return WAVERAM_READ8(base, byteoffs);
+	uint32_t const byteoffs = base + (y / 4) * (width * 4) + ((x / 2) << 3) + ((y & 3) << 1) + (x & 1);
+	return WAVERAM_READ8(ram, byteoffs % WAVERAM0_BYTES);
 }
 
 /*************************************
@@ -309,22 +311,20 @@ uint32_t midzeus_state::screen_update(screen_device &screen, bitmap_ind16 &bitma
 
 	if (DEBUG_KEYS && machine().input().code_pressed(KEYCODE_V)) // waveram drawing case
 	{
-		const void *base;
-
 		if (machine().input().code_pressed(KEYCODE_DOWN)) m_yoffs += machine().input().code_pressed(KEYCODE_LSHIFT) ? 0x40 : 1;
 		if (machine().input().code_pressed(KEYCODE_UP)) m_yoffs -= machine().input().code_pressed(KEYCODE_LSHIFT) ? 0x40 : 1;
 		if (machine().input().code_pressed(KEYCODE_LEFT) && m_texel_width > 4) { m_texel_width >>= 1; while (machine().input().code_pressed(KEYCODE_LEFT)) ; }
 		if (machine().input().code_pressed(KEYCODE_RIGHT) && m_texel_width < 512) { m_texel_width <<= 1; while (machine().input().code_pressed(KEYCODE_RIGHT)) ; }
 
 		if (m_yoffs < 0) m_yoffs = 0;
-		base = waveram0_ptr_from_block_addr(m_yoffs << 12);
+		uint32_t const base = m_yoffs * WAVERAM0_WIDTH * 8;
 
 		for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
 		{
 			uint16_t *const dest = &bitmap.pix(y);
 			for (int x = cliprect.min_x; x <= cliprect.max_x; x++)
 			{
-				uint8_t const tex = get_texel_8bit(base, y, x, m_texel_width);
+				uint8_t const tex = get_texel_8bit(m_waveram[0].get(), base, y, x, m_texel_width);
 				dest[x] = (tex << 8) | tex;
 			}
 		}
@@ -1254,7 +1254,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		extra.texwidth = 512 >> texwshift;
 		extra.voffset = ctrl_word & 0xffff;
 
-		extra.texbase = m_state.waveram0_ptr_from_texture_addr(texbase, extra.texwidth);
+		extra.texbase = m_state.waveram0_offset_from_texture_addr(texbase, extra.texwidth);
 
 		if (tex_type == 1)
 		{
@@ -1413,7 +1413,8 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 	int64_t const dudx = int64_t(extent.param[1].dpdx * 65536.0);
 	int64_t const dvdx = int64_t(extent.param[2].dpdx * 65536.0);
 	int64_t const didx = int64_t(extent.param[3].dpdx * 65536.0);
-	const void *texbase = object.texbase;
+	const void *const texram = m_state.m_waveram[0].get();
+	uint32_t const texbase = object.texbase;
 	const void *palbase = object.palbase;
 	uint16_t transcolor = object.transcolor;
 	uint32_t texwidth = object.texwidth;
@@ -1459,10 +1460,10 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 				uint8_t texels[4];
 
-				texels[0] = object.get_texel(texbase, v0, u0, texwidth);
-				texels[1] = object.get_texel(texbase, v0, u1, texwidth);
-				texels[2] = object.get_texel(texbase, v1, u0, texwidth);
-				texels[3] = object.get_texel(texbase, v1, u1, texwidth);
+				texels[0] = object.get_texel(texram, texbase, v0, u0, texwidth);
+				texels[1] = object.get_texel(texram, texbase, v0, u1, texwidth);
+				texels[2] = object.get_texel(texram, texbase, v1, u0, texwidth);
+				texels[3] = object.get_texel(texram, texbase, v1, u1, texwidth);
 
 				if (zeus_apply_color_key(texels, curu, curv, transcolor))
 				{

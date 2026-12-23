@@ -29,7 +29,7 @@
 struct mz_poly_extra_data
 {
 	const void      *palbase;
-	const void      *texbase;
+	uint32_t        texbase = 0;
 	uint16_t        solidcolor = 0;
 	uint16_t        voffset = 0;
 	uint16_t        soliddepth = 0;
@@ -45,7 +45,7 @@ struct mz_poly_extra_data
 	int32_t         uhalf = 0;
 	int32_t         vhalf = 0;
 	uint32_t        blend = 0;
-	uint8_t         (*get_texel)(const void *, int, int, int);
+	uint8_t         (*get_texel)(const void *, uint32_t, int, int, int);
 };
 
 
@@ -152,7 +152,7 @@ private:
 	void *waveram0_ptr_from_block_addr(uint32_t addr);
 	void *waveram0_ptr_from_expanded_addr(uint32_t addr);
 	void *waveram1_ptr_from_expanded_addr(uint32_t addr);
-	void *waveram0_ptr_from_texture_addr(uint32_t addr, int width);
+	uint32_t waveram0_offset_from_texture_addr(uint32_t addr, int width);
 	void waveram_plot_depth(int y, int x, uint16_t color, uint16_t depth);
 	void waveram_plot(int y, int x, uint16_t color);
 	void waveram_plot_check_depth(int y, int x, uint16_t color, uint16_t depth);
