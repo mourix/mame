@@ -763,8 +763,9 @@ void midzeus_state::zeus_register_update(offs_t offset)
 
 int midzeus_state::zeus_fifo_process(const uint32_t *data, int numwords)
 {
-	// handle logging
-	switch (data[0] >> 24)
+	// mk4b numbers the light vector command 0x25, which the other sets use for quads
+	uint8_t const command = data[0] >> 24;
+	switch ((m_is_mk4b && command == 0x25) ? 0x23 : command)
 	{
 		// 0x00/0x01: set pointer
 		// in model data, this is 0x0C
@@ -893,7 +894,7 @@ int midzeus_state::zeus_fifo_process(const uint32_t *data, int numwords)
 			}
 			break;
 
-		// 0x23: some additional X,Y,Z coordinates
+		// 0x23: light vector
 		// 0x2e: same for invasn
 		case 0x23:
 		case 0x2e:
@@ -909,19 +910,10 @@ int midzeus_state::zeus_fifo_process(const uint32_t *data, int numwords)
 			m_zeus_light[1] = (int16_t)(data[1] >> 16);
 			m_zeus_light[2] = (int16_t)(data[0] & 0xffff);
 			break;
-		// 0x25: display control?
+		// 0x25: quad
 		// 0x28: same for mk4b
 		// 0x30: same for invasn
 		case 0x25:
-			// 0x25 is used differently in mk4b. What determines this?
-			if (m_is_mk4b)
-			{
-				if (numwords < 2)
-					return false;
-
-				break;
-			}
-			[[fallthrough]];
 		case 0x28:
 		case 0x30:
 			if (numwords < 4 || ((data[0] & 0x808000) && numwords < 10))
