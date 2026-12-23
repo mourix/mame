@@ -1101,9 +1101,9 @@ static bool quad_crossings(const poly_vertex *vert, int y, poly_vertex &left, po
 		double const lines = y - top.y;
 		double const height = bottom.y - top.y;
 
-		// depth steps down from the top vertex by a slope cut toward zero at 16 fraction bits
+		// x and depth step down from the top vertex by a slope cut toward zero at 16 fraction bits
 		poly_vertex p = top;
-		p.x = top.x + (bottom.x - top.x) * lines / height;
+		p.x = top.x + lines * trunc((bottom.x - top.x) * reciprocal(height) * 65536.0) / 65536.0;
 		p.p[0] = top.p[0] + lines * trunc((bottom.p[0] - top.p[0]) / height * 65536.0) / 65536.0;
 		for (int k = 1; k < 4; k++)
 			p.p[k] = top.p[k] + (bottom.p[k] - top.p[k]) * lines / height;
@@ -1209,7 +1209,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	{
 		double const ooz = 512.0 * reciprocal(vert[i].p[0]);
 
-		vert[i].x = floor(vert[i].x * ooz * xunits + xorigin) / xunits;
+		vert[i].x = floor(vert[i].x * ooz * xunits + xorigin);
 		vert[i].y = floor(vert[i].y * ooz + yorigin);
 
 		// depth is the whole part of view z plus reg 0x7e, both 16.16
@@ -1217,7 +1217,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 
 #if (VERBOSE & LOG_QUAD)
 		if (logit)
-			m_state.logerror("\t\t\tTranslated=(%f,%f,%f)\n", vert[i].x, vert[i].y, vert[i].p[0]);
+			m_state.logerror("\t\t\tTranslated=(%f,%f,%f)\n", vert[i].x / xunits, vert[i].y, vert[i].p[0]);
 #endif
 	}
 	for (uint32_t i = 0; i < 4; i++)
@@ -1242,7 +1242,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	rectangle const &clip = m_state.m_zeus_cliprect;
 	int const first = std::max<int>(clip.top(), miny);
 	int const last = std::min<int>(clip.bottom(), maxy);
-	if (last < first || maxx < clip.left() || minx >= clip.right() + 1)
+	if (last < first || maxx < clip.left() * xunits || minx >= (clip.right() + 1) * xunits)
 		return;
 
 	mz_poly_extra_data& extra = m_state.m_poly->object_data().next();
@@ -1303,7 +1303,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		poly_vertex lp, rp;
 		if (!quad_crossings(vert, y, lp, rp))
 			continue;
-		double const lx = lp.x + offset, rx = rp.x + offset;
+		double const lx = lp.x / xunits + offset, rx = rp.x / xunits + offset;
 		int const left = int(floor(lx * 16.0)), right = int(floor(rx * 16.0));
 		int const start = std::max((left + 4) >> 4, clip.left());
 		int const stop = std::min(((right - 4) >> 4) + 1, clip.right() + 1);
