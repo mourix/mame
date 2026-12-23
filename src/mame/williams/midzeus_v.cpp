@@ -1107,6 +1107,17 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	int16_t (*zeus_matrix)[3] = m_state.m_zeus_matrix;
 	int32_t *zeus_point = m_state.m_zeus_point;
 
+	// a model quad is drawn while its face normal's view z plus reg 0x76 is negative
+	if (long_fmt)
+	{
+		int32_t const nx = int8_t(databuffer[0]);
+		int32_t const ny = int8_t(databuffer[0] >> 8);
+		int32_t const nz = int8_t(databuffer[0] >> 16);
+		int64_t const facing = nx * zeus_matrix[2][0] + ny * zeus_matrix[2][1] + nz * zeus_matrix[2][2];
+		if (facing * 256 + int32_t(m_state.m_zeusbase[0x76]) >= 0)
+			return;
+	}
+
 	for (uint32_t i = 0; i < 4; i++)
 	{
 		uint32_t const ixy = databuffer[xy_offset + i*2];
@@ -1125,26 +1136,6 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		x = (x + 0x00004000) & ~0x00007fffULL;
 		y = (y + 0x00004000) & ~0x00007fffULL;
 		z = (z + 0x00004000) & ~0x00007fffULL;
-
-		// back face cull using polygon normal and first vertex
-		if (i == 0)
-		{
-			int16_t normal[3];
-			int32_t rotnormal[3];
-
-			normal[0] = (int8_t)(databuffer[0] >> 0);
-			normal[1] = (int8_t)(databuffer[0] >> 8);
-			normal[2] = (int8_t)(databuffer[0] >> 16);
-
-			rotnormal[0] = normal[0] * zeus_matrix[0][0] + normal[1] * zeus_matrix[0][1] + normal[2] * zeus_matrix[0][2];
-			rotnormal[1] = normal[0] * zeus_matrix[1][0] + normal[1] * zeus_matrix[1][1] + normal[2] * zeus_matrix[1][2];
-			rotnormal[2] = normal[0] * zeus_matrix[2][0] + normal[1] * zeus_matrix[2][1] + normal[2] * zeus_matrix[2][2];
-
-			int64_t const dot = rotnormal[0] * x + rotnormal[1] * y + rotnormal[2] * z;
-
-			if (dot >= 0)
-				return;
-		}
 
 		vert[i].x = x;
 		vert[i].y = y;
@@ -1183,6 +1174,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	}
 
 	float maxx = -1000.0f, maxy = -1000.0f;
+	double area = 0.0;
 	for (uint32_t i = 0; i < 4; i++)
 	{
 		float const ooz = 512.0f / vert[i].p[0];
@@ -1200,6 +1192,21 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 			m_state.logerror("\t\t\tTranslated=(%f,%f,%f)\n", (double) vert[i].x, (double) vert[i].y, (double) vert[i].p[0]);
 #endif
 	}
+	for (uint32_t i = 0; i < 4; i++)
+	{
+		uint32_t const j = (i + 1) & 3;
+		area += double(vert[i].x) * vert[j].y - double(vert[j].x) * vert[i].y;
+	}
+
+	// back faces are culled by their projected winding, which a mirrored matrix reverses
+	int64_t det = 0;
+	for (int c = 0; c < 3; c++)
+	{
+		det += zeus_matrix[0][c] * (int64_t(zeus_matrix[1][(c + 1) % 3]) * zeus_matrix[2][(c + 2) % 3]
+				- int64_t(zeus_matrix[1][(c + 2) % 3]) * zeus_matrix[2][(c + 1) % 3]);
+	}
+	if ((det < 0) ? (area >= 0.0) : (area <= 0.0))
+		return;
 	for (uint32_t i = 0; i < 4; i++)
 	{
 		if (vert[i].x == maxx)
