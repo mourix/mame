@@ -266,6 +266,7 @@ void midzeus_state::video_start()
 	save_item(NAME(m_zeus_light));
 	save_item(NAME(m_zeus_palbase));
 	save_item(NAME(m_zeus_lightbase));
+	save_item(NAME(m_zeus_fillcolor));
 	save_item(NAME(m_zeus_objdata));
 	save_item(NAME(m_zeus_cliprect.min_x));
 	save_item(NAME(m_zeus_cliprect.max_x));
@@ -432,6 +433,10 @@ void midzeus_state::zeus_w(offs_t offset, uint32_t data)
 
 	if (logit)
 		LOGZEUS("%06X:zeus_w", m_maincpu->pc());
+
+	// SGRAM command 0xf440 in 0x8e loads the block-write color register from 0xb0
+	if ((offset & ~1) == 0x100 && (m_zeusbase[0x8e] & 0xffff) == 0xf440)
+		m_zeus_fillcolor = m_zeusbase[0xb0];
 
 	if (m_zeusbase[0x80] & 0x00020000)
 		zeus_register32_w(offset, data, logit); // 32-bit mode
@@ -623,7 +628,7 @@ void midzeus_state::zeus_register_update(offs_t offset)
 					vert[3].x = (int16_t)m_zeusbase[0x0e];
 					vert[3].y = (int16_t)(m_zeusbase[0x0e] >> 16);
 
-					extra.solidcolor = m_zeusbase[0x00];
+					extra.solidcolor = m_zeus_fillcolor & 0x7fff;
 					extra.zoffset = 0x7fff;
 
 					m_poly->zeus_draw_solid_quad(m_zeus_cliprect, vert);

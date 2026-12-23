@@ -164,6 +164,7 @@ private:
 	void *      m_zeus_renderbase = 0;
 	uint32_t    m_zeus_palbase = 0;
 	uint32_t    m_zeus_lightbase = 0;
+	uint32_t    m_zeus_fillcolor = 0;
 	int         m_zeus_enable_logging = 0;
 	uint32_t    m_zeus_objdata = 0;
 	rectangle   m_zeus_cliprect;
