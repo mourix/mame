@@ -1300,13 +1300,15 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 {
 	// view z is 16.16 and reaches past 32767
 	int64_t curz = extent.param[0].start;
-	int32_t curu = extent.param[1].start;
-	int32_t curv = extent.param[2].start;
-	int32_t curi = extent.param[3].start;
 	int64_t const dzdx = extent.param[0].dpdx;
-	int32_t const dudx = extent.param[1].dpdx;
-	int32_t const dvdx = extent.param[2].dpdx;
-	int32_t const didx = extent.param[3].dpdx;
+
+	// u, v and light step with 16 bits below their 8.8 fraction
+	int64_t stepu = int64_t(double(extent.param[1].start) * 65536.0);
+	int64_t stepv = int64_t(double(extent.param[2].start) * 65536.0);
+	int64_t stepi = int64_t(double(extent.param[3].start) * 65536.0);
+	int64_t const dudx = int64_t(double(extent.param[1].dpdx) * 65536.0);
+	int64_t const dvdx = int64_t(double(extent.param[2].dpdx) * 65536.0);
+	int64_t const didx = int64_t(double(extent.param[3].dpdx) * 65536.0);
 	const void *texbase = object.texbase;
 	const void *palbase = object.palbase;
 	uint16_t transcolor = object.transcolor;
@@ -1314,6 +1316,9 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 	for (uint32_t x = extent.startx; x < extent.stopx; x++)
 	{
+		int32_t const curu = int32_t(stepu >> 16);
+		int32_t const curv = int32_t(stepv >> 16);
+		int32_t const curi = int32_t(stepi >> 16);
 		uint16_t *depthptr = WAVERAM_PTRDEPTH(m_state.m_zeus_renderbase, scanline, x);
 		int32_t const depth = int32_t(std::min<int64_t>((curz >> 16) + object.zoffset, 0x7fff));
 
@@ -1502,9 +1507,9 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 		}
 
 		curz += dzdx;
-		curu += dudx;
-		curv += dvdx;
-		curi += didx;
+		stepu += dudx;
+		stepv += dvdx;
+		stepi += didx;
 	}
 }
 
