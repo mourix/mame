@@ -636,16 +636,17 @@ void midzeus_state::zeus_register_update(offs_t offset)
 			}
 			break;
 
+		// 16-bit writes replace the integer half of the 16.16 translation
 		case 0x70:
-			m_zeus_point[0] = m_zeusbase[0x70] << 16;
+			m_zeus_point[0] = (m_zeusbase[0x70] << 16) | (m_zeus_point[0] & 0xffff);
 			break;
 
 		case 0x72:
-			m_zeus_point[1] = m_zeusbase[0x72] << 16;
+			m_zeus_point[1] = (m_zeusbase[0x72] << 16) | (m_zeus_point[1] & 0xffff);
 			break;
 
 		case 0x74:
-			m_zeus_point[2] = m_zeusbase[0x74] << 16;
+			m_zeus_point[2] = (m_zeusbase[0x74] << 16) | (m_zeus_point[2] & 0xffff);
 			break;
 
 		case 0x80:
