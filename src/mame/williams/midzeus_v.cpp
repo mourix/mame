@@ -235,7 +235,7 @@ static inline uint8_t get_texel_alt_8bit(const void *base, int y, int x, int wid
  *************************************/
 
 midzeus_renderer::midzeus_renderer(midzeus_state &state)
-	: poly_manager<float, mz_poly_extra_data, 4>(state.machine()),
+	: poly_manager<double, mz_poly_extra_data, 4>(state.machine()),
 		m_state(state)
 {}
 
@@ -626,7 +626,7 @@ void midzeus_state::zeus_register_update(offs_t offset)
 					vert[3].y = (int16_t)(m_zeusbase[0x0e] >> 16);
 
 					extra.solidcolor = m_zeus_fillcolor & 0x7fff;
-					extra.zoffset = 0x7fff;
+					extra.soliddepth = 0x7fff;
 
 					m_poly->zeus_draw_solid_quad(m_zeus_cliprect, vert);
 					m_poly->wait("Normal");
@@ -1089,7 +1089,7 @@ constexpr double reciprocal(double value)
 static bool quad_crossings(const poly_vertex *vert, int y, poly_vertex &left, poly_vertex &right)
 {
 	left = right = vert[0];
-	left.x = std::numeric_limits<float>::max();
+	left.x = std::numeric_limits<double>::max();
 	right.x = -left.x;
 	for (int i = 0; i < 4; i++)
 	{
@@ -1098,15 +1098,23 @@ static bool quad_crossings(const poly_vertex *vert, int y, poly_vertex &left, po
 			continue;
 		poly_vertex const &top = (a.y < b.y) ? a : b;
 		poly_vertex const &bottom = (a.y < b.y) ? b : a;
-		float const t = (y - top.y) / (bottom.y - top.y);
+		double const lines = y - top.y;
+		double const height = bottom.y - top.y;
+
+		// depth steps down from the top vertex by a slope cut toward zero at 16 fraction bits
 		poly_vertex p = top;
-		p.x = top.x + (bottom.x - top.x) * t;
-		for (int k = 0; k < 4; k++)
-			p.p[k] = top.p[k] + (bottom.p[k] - top.p[k]) * t;
+		p.x = top.x + (bottom.x - top.x) * lines / height;
+		p.p[0] = top.p[0] + lines * trunc((bottom.p[0] - top.p[0]) / height * 65536.0) / 65536.0;
+		for (int k = 1; k < 4; k++)
+			p.p[k] = top.p[k] + (bottom.p[k] - top.p[k]) * lines / height;
 		if (p.x < left.x)
 			left = p;
 		if (p.x > right.x)
+		{
+			// the right edge only gives the whole part of its depth
 			right = p;
+			right.p[0] = floor(top.p[0] + (bottom.p[0] - top.p[0]) * lines / height);
+		}
 	}
 	return right.x >= left.x;
 }
@@ -1204,15 +1212,18 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		vert[i].x = floor(vert[i].x * ooz * xunits + xorigin) / xunits;
 		vert[i].y = floor(vert[i].y * ooz + yorigin);
 
+		// depth is the whole part of view z plus reg 0x7e, both 16.16
+		vert[i].p[0] = floor((vert[i].p[0] + int32_t(m_state.m_zeusbase[0x7e])) / 65536.0);
+
 #if (VERBOSE & LOG_QUAD)
 		if (logit)
-			m_state.logerror("\t\t\tTranslated=(%f,%f,%f)\n", (double) vert[i].x, (double) vert[i].y, (double) vert[i].p[0]);
+			m_state.logerror("\t\t\tTranslated=(%f,%f,%f)\n", vert[i].x, vert[i].y, vert[i].p[0]);
 #endif
 	}
 	for (uint32_t i = 0; i < 4; i++)
 	{
 		uint32_t const j = (i + 1) & 3;
-		area += double(vert[i].x) * vert[j].y - double(vert[j].x) * vert[i].y;
+		area += vert[i].x * vert[j].y - vert[j].x * vert[i].y;
 	}
 
 	// back faces are culled by their projected winding, which a mirrored matrix reverses
@@ -1267,7 +1278,6 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 
 	extra.ctrl_word = ctrl_word;
 	extra.solidcolor = m_state.m_zeusbase[0x00] & 0x7fff;
-	extra.zoffset = m_state.m_zeusbase[0x7e] >> 16;
 	extra.alpha = m_state.m_zeusbase[0x4e];
 	extra.blend = m_state.m_zeusbase[0x5c];
 	extra.depth_test_enable = !(m_state.m_zeusbase[0x04] & 0x800);
@@ -1279,10 +1289,11 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	extra.palbase = m_state.waveram0_ptr_from_block_addr(m_state.m_zeus_palbase);
 
 	// a pixel is sampled at its center in sixteenths and at its whole coordinate otherwise
-	float const offset = subpixel ? 0.0f : 0.5f;
+	double const offset = subpixel ? 0.0 : 0.5;
 
-	// a span's edges are floored to sixteenths and it runs from pixel (left + 4) >> 4 to pixel (right - 4) >> 4;
-	// values come from the exact outline and hold their edge value on the pixels outside it
+	// a span's edges are floored to sixteenths and it runs from pixel (left + 4) >> 4 to pixel (right - 4) >> 4.
+	// Depth starts at the pixel holding the left edge; u, v and light come from the exact outline
+	// and hold their edge value on the pixels outside it
 	int const count = last - first + 1;
 	m_extents.assign(count * 3, extent_t());
 	extent_t *const spans = &m_extents[0], *const heads = spans + count, *const tails = heads + count;
@@ -1292,15 +1303,15 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		poly_vertex lp, rp;
 		if (!quad_crossings(vert, y, lp, rp))
 			continue;
-		float const lx = lp.x + offset, rx = rp.x + offset;
-		int const left = int(floorf(lx * 16.0f)), right = int(floorf(rx * 16.0f));
+		double const lx = lp.x + offset, rx = rp.x + offset;
+		int const left = int(floor(lx * 16.0)), right = int(floor(rx * 16.0));
 		int const start = std::max((left + 4) >> 4, clip.left());
 		int const stop = std::min(((right - 4) >> 4) + 1, clip.right() + 1);
 		if (start >= stop)
 			continue;
 
-		int const in1 = std::clamp<int>(int(floorf(rx - 0.5f)) + 1, start, stop);
-		int const in0 = std::clamp<int>(int(ceilf(lx - 0.5f)), start, in1);
+		int const in1 = std::clamp<int>(int(floor(rx - 0.5)) + 1, start, stop);
+		int const in0 = std::clamp<int>(int(ceil(lx - 0.5)), start, in1);
 		extent_t &span = spans[y - first], &head = heads[y - first], &tail = tails[y - first];
 		span.startx = in0;
 		span.stopx = in1;
@@ -1310,11 +1321,22 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		tail.stopx = stop;
 		has_heads |= start < in0;
 		has_tails |= in1 < stop;
-		for (int k = 0; k < 4; k++)
+
+		// the depth slope is a difference of whole depths over the floored width, cut toward zero at 16 fraction bits
+		int const lpixel = left >> 4;
+		int const width = subpixel ? (right - left) : ((right >> 4) - lpixel);
+		double const dzdx = width ? trunc((rp.p[0] - floor(lp.p[0])) * xunits * 65536.0 / width) : 0.0;
+		for (extent_t *extent : { &span, &head, &tail })
 		{
-			float const slope = (rp.x > lp.x) ? ((rp.p[k] - lp.p[k]) / (rp.x - lp.x)) : 0.0f;
+			extent->param[0].start = lp.p[0] * 65536.0 + (extent->startx - lpixel) * dzdx;
+			extent->param[0].dpdx = dzdx;
+		}
+
+		for (int k = 1; k < 4; k++)
+		{
+			double const slope = (rx > lx) ? ((rp.p[k] - lp.p[k]) / (rx - lx)) : 0.0;
+			span.param[k].start = lp.p[k] + (in0 + 0.5 - lx) * slope;
 			span.param[k].dpdx = slope;
-			span.param[k].start = lp.p[k] + (in0 + 0.5f - lx) * slope;
 			head.param[k].start = lp.p[k];
 			tail.param[k].start = rp.p[k];
 		}
@@ -1342,14 +1364,14 @@ void midzeus_renderer::zeus_draw_solid_quad(const rectangle& rect, const vertex_
 
 	if (rectangular)
 	{
-		float const maxx = std::max({ v[0].x, v[1].x, v[2].x, v[3].x });
-		float const maxy = std::max({ v[0].y, v[1].y, v[2].y, v[3].y });
+		double const maxx = std::max({ v[0].x, v[1].x, v[2].x, v[3].x });
+		double const maxy = std::max({ v[0].y, v[1].y, v[2].y, v[3].y });
 		for (vertex_t &p : v)
 		{
 			if (p.x == maxx)
-				p.x += 1.0f;
+				p.x += 1.0;
 			if (p.y == maxy)
-				p.y += 1.0f;
+				p.y += 1.0;
 		}
 	}
 	m_state.m_poly->render_polygon<4, 0>(rect, render_delegate(&midzeus_renderer::render_poly_solid_fixedz, this), v);
@@ -1378,17 +1400,17 @@ static bool zeus_apply_color_key(uint8_t (&texels)[4], int32_t curu, int32_t cur
 
 void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, const mz_poly_extra_data& object, int threadid)
 {
-	// view z is 16.16 and reaches past 32767
+	// depth is 16.16 and reaches past 32767
 	int64_t curz = extent.param[0].start;
 	int64_t const dzdx = extent.param[0].dpdx;
 
 	// u, v and light step with 16 bits below their 8.8 fraction
-	int64_t stepu = int64_t(double(extent.param[1].start) * 65536.0);
-	int64_t stepv = int64_t(double(extent.param[2].start) * 65536.0);
-	int64_t stepi = int64_t(double(extent.param[3].start) * 65536.0);
-	int64_t const dudx = int64_t(double(extent.param[1].dpdx) * 65536.0);
-	int64_t const dvdx = int64_t(double(extent.param[2].dpdx) * 65536.0);
-	int64_t const didx = int64_t(double(extent.param[3].dpdx) * 65536.0);
+	int64_t stepu = int64_t(extent.param[1].start * 65536.0);
+	int64_t stepv = int64_t(extent.param[2].start * 65536.0);
+	int64_t stepi = int64_t(extent.param[3].start * 65536.0);
+	int64_t const dudx = int64_t(extent.param[1].dpdx * 65536.0);
+	int64_t const dvdx = int64_t(extent.param[2].dpdx * 65536.0);
+	int64_t const didx = int64_t(extent.param[3].dpdx * 65536.0);
 	const void *texbase = object.texbase;
 	const void *palbase = object.palbase;
 	uint16_t transcolor = object.transcolor;
@@ -1401,7 +1423,7 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 		int32_t const curv = std::max<int32_t>(int32_t(stepv >> 16) - object.vhalf, 0);
 		int32_t const curi = int32_t(stepi >> 16);
 		uint16_t *depthptr = WAVERAM_PTRDEPTH(m_state.m_zeus_renderbase, scanline, x);
-		int32_t const depth = int32_t(std::min<int64_t>((curz >> 16) + object.zoffset, 0x7fff));
+		int32_t const depth = int32_t(std::min<int64_t>(curz >> 16, 0x7fff));
 
 		// light in 12.20 is b * b / 0x10000, or b / 0x100 under OPAQUE3, shifted left by reg 0x04 bits 1:0
 		uint32_t const lbyte = curi >> 8;
@@ -1601,7 +1623,7 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 void midzeus_renderer::render_poly_solid_fixedz(int32_t scanline, const extent_t& extent, const mz_poly_extra_data& object, int threadid)
 {
 	uint16_t const color = object.solidcolor;
-	uint16_t const depth = object.zoffset;
+	uint16_t const depth = object.soliddepth;
 
 	for (int x = extent.startx; x < extent.stopx; x++)
 		m_state.waveram_plot_depth(scanline, x, color, depth);

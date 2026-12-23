@@ -32,7 +32,7 @@ struct mz_poly_extra_data
 	const void      *texbase;
 	uint16_t        solidcolor = 0;
 	uint16_t        voffset = 0;
-	int16_t         zoffset = 0;
+	uint16_t        soliddepth = 0;
 	uint16_t        transcolor = 0;
 	uint16_t        texwidth = 0;
 	uint16_t        color = 0;
@@ -51,7 +51,7 @@ struct mz_poly_extra_data
 
 class midzeus_state;
 
-class midzeus_renderer : public poly_manager<float, mz_poly_extra_data, 4>
+class midzeus_renderer : public poly_manager<double, mz_poly_extra_data, 4>
 {
 public:
 	midzeus_renderer(midzeus_state &state);
