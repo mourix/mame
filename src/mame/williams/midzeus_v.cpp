@@ -71,18 +71,6 @@ static constexpr uint32_t BLEND_MUL1    = 0x4093c800;
 
 /*************************************
  *
- *  Function prototypes
- *
- *************************************/
-
-static inline uint8_t get_texel_4bit(const void *base, int y, int x, int width);
-static inline uint8_t get_texel_alt_4bit(const void *base, int y, int x, int width);
-static inline uint8_t get_texel_8bit(const void *base, int y, int x, int width);
-static inline uint8_t get_texel_alt_8bit(const void *base, int y, int x, int width);
-
-
-/*************************************
- *
  *  Macros
  *
  *************************************/
@@ -219,6 +207,12 @@ static inline uint8_t get_texel_8bit(const void *base, int y, int x, int width)
 }
 
 // 2x2 block size
+static inline uint8_t get_texel_alt_2bit(const void *base, int y, int x, int width)
+{
+	uint32_t const byteoffs = (y / 4) * (width * 4) + ((x / 8) << 3) + ((y & 3) << 1) + ((x / 4) & 1);
+	return (WAVERAM_READ8(base, byteoffs) >> (2 * (x & 3))) & 0x03;
+}
+
 static inline uint8_t get_texel_alt_4bit(const void *base, int y, int x, int width)
 {
 	uint32_t const byteoffs = (y / 4) * (width * 4) + ((x / 4) << 3) + ((y & 3) << 1) + ((x / 2) & 1);
@@ -1223,7 +1217,11 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		}
 		else if (tex_type == 2)
 		{
-			extra.get_texel = texdata & 0x00200000 ? get_texel_alt_8bit : get_texel_alt_4bit;
+			// bits 20-21 are the texel depth: 2, 4 or 8 bits
+			if (texdata & 0x00200000)
+				extra.get_texel = get_texel_alt_8bit;
+			else
+				extra.get_texel = (texdata & 0x00100000) ? get_texel_alt_4bit : get_texel_alt_2bit;
 		}
 		else
 		{
