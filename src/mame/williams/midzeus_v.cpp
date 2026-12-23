@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 
 #define LOG_ZEUS    (1U << 1)
@@ -1077,6 +1078,32 @@ uint32_t midzeus_renderer::zeus_light_intensity(int32_t nx, int32_t ny, int32_t 
 }
 
 
+// leftmost and rightmost edge crossings of scanline y, with values interpolated along the edge
+static bool quad_crossings(const poly_vertex *vert, int y, poly_vertex &left, poly_vertex &right)
+{
+	left = right = vert[0];
+	left.x = std::numeric_limits<float>::max();
+	right.x = -left.x;
+	for (int i = 0; i < 4; i++)
+	{
+		poly_vertex const &a = vert[i], &b = vert[(i + 1) & 3];
+		if (a.y == b.y || y < std::min(a.y, b.y) || y > std::max(a.y, b.y))
+			continue;
+		poly_vertex const &top = (a.y < b.y) ? a : b;
+		poly_vertex const &bottom = (a.y < b.y) ? b : a;
+		float const t = (y - top.y) / (bottom.y - top.y);
+		poly_vertex p = top;
+		p.x = top.x + (bottom.x - top.x) * t;
+		for (int k = 0; k < 4; k++)
+			p.p[k] = top.p[k] + (bottom.p[k] - top.p[k]) * t;
+		if (p.x < left.x)
+			left = p;
+		if (p.x > right.x)
+			right = p;
+	}
+	return right.x >= left.x;
+}
+
 void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, uint32_t texdata, bool logit)
 {
 	poly_vertex vert[4];
@@ -1162,18 +1189,13 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	double const xorigin = int32_t(m_state.m_zeusbase[0x78]) + (subpixel ? 0 : 1);
 	double const yorigin = int32_t(m_state.m_zeusbase[0x7a]) / 65536.0;
 
-	float maxx = -1000.0f, maxy = -1000.0f;
 	double area = 0.0;
 	for (uint32_t i = 0; i < 4; i++)
 	{
 		double const z = vert[i].p[0];
 
-		// a whole coordinate names a pixel, which the rasterizer samples at its center
-		vert[i].x = floor(vert[i].x * 512.0 / z * xunits + xorigin) / xunits + (subpixel ? 0.0 : 0.5);
-		vert[i].y = floor(vert[i].y * 512.0 / z + yorigin) + 0.5;
-
-		maxx = std::max(maxx, vert[i].x);
-		maxy = std::max(maxy, vert[i].y);
+		vert[i].x = floor(vert[i].x * 512.0 / z * xunits + xorigin) / xunits;
+		vert[i].y = floor(vert[i].y * 512.0 / z + yorigin);
 
 #if (VERBOSE & LOG_QUAD)
 		if (logit)
@@ -1195,13 +1217,15 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	}
 	if ((det < 0) ? (area >= 0.0) : (area <= 0.0))
 		return;
-	for (uint32_t i = 0; i < 4; i++)
-	{
-		if (vert[i].x == maxx)
-			vert[i].x += 0.0005f;
-		if (vert[i].y == maxy)
-			vert[i].y += 0.0005f;
-	}
+
+	// skip quads that miss the clip rectangle
+	auto const [minx, maxx] = std::minmax({ vert[0].x, vert[1].x, vert[2].x, vert[3].x });
+	auto const [miny, maxy] = std::minmax({ vert[0].y, vert[1].y, vert[2].y, vert[3].y });
+	rectangle const &clip = m_state.m_zeus_cliprect;
+	int const first = std::max<int>(clip.top(), miny);
+	int const last = std::min<int>(clip.bottom(), maxy);
+	if (last < first || maxx < clip.left() || minx >= clip.right() + 1)
+		return;
 
 	mz_poly_extra_data& extra = m_state.m_poly->object_data().next();
 
@@ -1245,7 +1269,54 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	extra.transcolor = ((ctrl_word >> 16) & 1) ? 0 : 0x100;
 	extra.palbase = m_state.waveram0_ptr_from_block_addr(m_state.m_zeus_palbase);
 
-	m_state.m_poly->render_polygon<4, 4>(m_state.m_zeus_cliprect, render_delegate(&midzeus_renderer::render_poly, this), vert);
+	// a pixel is sampled at its center in sixteenths and at its whole coordinate otherwise
+	float const offset = subpixel ? 0.0f : 0.5f;
+
+	// a span's edges are floored to sixteenths and it runs from pixel (left + 4) >> 4 to pixel (right - 4) >> 4;
+	// values come from the exact outline and hold their edge value on the pixels outside it
+	int const count = last - first + 1;
+	m_extents.assign(count * 3, extent_t());
+	extent_t *const spans = &m_extents[0], *const heads = spans + count, *const tails = heads + count;
+	bool has_heads = false, has_tails = false;
+	for (int y = first; y <= last; y++)
+	{
+		poly_vertex lp, rp;
+		if (!quad_crossings(vert, y, lp, rp))
+			continue;
+		float const lx = lp.x + offset, rx = rp.x + offset;
+		int const left = int(floorf(lx * 16.0f)), right = int(floorf(rx * 16.0f));
+		int const start = std::max((left + 4) >> 4, clip.left());
+		int const stop = std::min(((right - 4) >> 4) + 1, clip.right() + 1);
+		if (start >= stop)
+			continue;
+
+		int const in1 = std::clamp<int>(int(floorf(rx - 0.5f)) + 1, start, stop);
+		int const in0 = std::clamp<int>(int(ceilf(lx - 0.5f)), start, in1);
+		extent_t &span = spans[y - first], &head = heads[y - first], &tail = tails[y - first];
+		span.startx = in0;
+		span.stopx = in1;
+		head.startx = start;
+		head.stopx = in0;
+		tail.startx = in1;
+		tail.stopx = stop;
+		has_heads |= start < in0;
+		has_tails |= in1 < stop;
+		for (int k = 0; k < 4; k++)
+		{
+			float const slope = (rp.x > lp.x) ? ((rp.p[k] - lp.p[k]) / (rp.x - lp.x)) : 0.0f;
+			span.param[k].dpdx = slope;
+			span.param[k].start = lp.p[k] + (in0 + 0.5f - lx) * slope;
+			head.param[k].start = lp.p[k];
+			tail.param[k].start = rp.p[k];
+		}
+	}
+
+	auto const callback = render_delegate(&midzeus_renderer::render_poly, this);
+	m_state.m_poly->render_extents<4>(clip, callback, first, count, spans);
+	if (has_heads)
+		m_state.m_poly->render_extents<4>(clip, callback, first, count, heads);
+	if (has_tails)
+		m_state.m_poly->render_extents<4>(clip, callback, first, count, tails);
 }
 
 void midzeus_renderer::zeus_draw_solid_quad(const rectangle& rect, const vertex_t *vert)

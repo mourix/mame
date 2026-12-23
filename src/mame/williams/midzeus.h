@@ -18,6 +18,8 @@
 #include "emupal.h"
 #include "screen.h"
 
+#include <vector>
+
 /*************************************
  *
  *  Type definitions
@@ -62,6 +64,7 @@ private:
 	uint32_t zeus_light_intensity(int32_t nx, int32_t ny, int32_t nz) const;
 
 	midzeus_state& m_state;
+	std::vector<extent_t> m_extents;
 };
 
 typedef midzeus_renderer::vertex_t poly_vertex;
