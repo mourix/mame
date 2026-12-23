@@ -1292,7 +1292,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	double const offset = subpixel ? 0.0 : 0.5;
 
 	// a span's edges are floored to sixteenths and it runs from pixel (left + 4) >> 4 to pixel (right - 4) >> 4.
-	// Depth starts at the pixel holding the left edge; u, v and light come from the exact outline
+	// Values start at the pixel holding the left edge.  In sixteenths, u, v and light come from the exact outline
 	// and hold their edge value on the pixels outside it
 	int const count = last - first + 1;
 	m_extents.assign(count * 3, extent_t());
@@ -1310,8 +1310,8 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		if (start >= stop)
 			continue;
 
-		int const in1 = std::clamp<int>(int(floor(rx - 0.5)) + 1, start, stop);
-		int const in0 = std::clamp<int>(int(ceil(lx - 0.5)), start, in1);
+		int const in1 = subpixel ? std::clamp<int>(int(floor(rx - 0.5)) + 1, start, stop) : stop;
+		int const in0 = subpixel ? std::clamp<int>(int(ceil(lx - 0.5)), start, in1) : start;
 		extent_t &span = spans[y - first], &head = heads[y - first], &tail = tails[y - first];
 		span.startx = in0;
 		span.stopx = in1;
@@ -1323,8 +1323,8 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		has_tails |= in1 < stop;
 
 		// the depth slope is a difference of whole depths over the floored width, cut toward zero at 16 fraction bits
-		int const lpixel = left >> 4;
-		int const width = subpixel ? (right - left) : ((right >> 4) - lpixel);
+		int const lpixel = left >> 4, pixels = (right >> 4) - lpixel;
+		int const width = subpixel ? (right - left) : pixels;
 		double const dzdx = width ? trunc((rp.p[0] - floor(lp.p[0])) * xunits * 65536.0 / width) : 0.0;
 		for (extent_t *extent : { &span, &head, &tail })
 		{
@@ -1332,13 +1332,14 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 			extent->param[0].dpdx = dzdx;
 		}
 
+		// a span inside one pixel takes the left edge's u, v and light
 		for (int k = 1; k < 4; k++)
 		{
-			double const slope = (rx > lx) ? ((rp.p[k] - lp.p[k]) / (rx - lx)) : 0.0;
-			span.param[k].start = lp.p[k] + (in0 + 0.5 - lx) * slope;
+			double const slope = pixels ? ((rp.p[k] - lp.p[k]) / (subpixel ? (rx - lx) : pixels)) : 0.0;
+			span.param[k].start = lp.p[k] + (in0 - (subpixel ? (lx - 0.5) : lpixel)) * slope;
 			span.param[k].dpdx = slope;
 			head.param[k].start = lp.p[k];
-			tail.param[k].start = rp.p[k];
+			tail.param[k].start = pixels ? rp.p[k] : lp.p[k];
 		}
 	}
 
