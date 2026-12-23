@@ -1248,7 +1248,8 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 
 	mz_poly_extra_data& extra = m_state.m_poly->object_data().next();
 
-	if (ctrl_word & 0x01000000)
+	// only a quad with control bits 18 and 19 both set is drawn without a texture
+	if ((ctrl_word & 0x01000000) || (ctrl_word & 0x000c0000) != 0x000c0000)
 	{
 		uint32_t const tex_type = (texdata >> 16) & 3;
 		extra.texwidth = 512 >> texwshift;
