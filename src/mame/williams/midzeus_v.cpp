@@ -1234,6 +1234,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	extra.blend = m_state.m_zeusbase[0x5c];
 	extra.depth_test_enable = !(m_state.m_zeusbase[0x04] & 0x800);
 	extra.depth_write_enable = m_state.m_zeusbase[0x04] & 0x200;
+	extra.colorshift = m_state.m_zeusbase[0x04] & 3;
 	extra.transcolor = ((ctrl_word >> 16) & 1) ? 0 : 0x100;
 	extra.palbase = m_state.waveram0_ptr_from_block_addr(m_state.m_zeus_palbase);
 
@@ -1328,9 +1329,9 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 		if (depth > 0x7fff)
 			depth = 0x7fff;
 
-		// light in 12.20 is b * b / 0x8000, or b / 0x80 under OPAQUE3
+		// light in 12.20 is b * b / 0x10000, or b / 0x100 under OPAQUE3, shifted left by reg 0x04 bits 1:0
 		uint32_t const lbyte = curi >> 8;
-		uint32_t const light = (object.blend == BLEND_OPAQUE3) ? (lbyte << 13) : ((lbyte * lbyte) << 5);
+		uint32_t const light = ((object.blend == BLEND_OPAQUE3) ? lbyte << 8 : lbyte * lbyte) << (4 + object.colorshift);
 
 		bool depth_pass;
 
@@ -1462,9 +1463,10 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 					case BLEND_ADD1:
 					{
-						outr = ((srcr * srca) >> 8) + dstr;
-						outg = ((srcg * srca) >> 8) + dstg;
-						outb = ((srcb * srca) >> 8) + dstb;
+						// the source is shifted left by reg 0x04 bits 1:0
+						outr = (((srcr * srca) << object.colorshift) >> 9) + dstr;
+						outg = (((srcg * srca) << object.colorshift) >> 9) + dstg;
+						outb = (((srcb * srca) << object.colorshift) >> 9) + dstb;
 						break;
 					}
 
