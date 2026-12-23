@@ -1087,7 +1087,6 @@ uint32_t midzeus_renderer::zeus_light_intensity(int32_t nx, int32_t ny, int32_t 
 
 void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, uint32_t texdata, bool logit)
 {
-	poly_vertex clipvert[8];
 	poly_vertex vert[4];
 
 	uint32_t const ctrl_word = databuffer[long_fmt ? 1 : 9];
@@ -1170,34 +1169,38 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 #endif
 	}
 
-	uint32_t const numverts = m_state.m_poly->zclip_if_less<4>(4, &vert[0], &clipvert[0], 512.0f);
-	if (numverts < 3)
-		return;
+	// reg 0x7c is minus the near limit in view z; a quad with a nearer vertex is not drawn
+	double const znear = std::max(-int16_t(m_state.m_zeusbase[0x7c]), 1) * 65536.0;
+	for (poly_vertex const &v : vert)
+	{
+		if (v.p[0] < znear)
+			return;
+	}
 
 	float maxx = -1000.0f, maxy = -1000.0f;
-	for (uint32_t i = 0; i < numverts; i++)
+	for (uint32_t i = 0; i < 4; i++)
 	{
-		float const ooz = 512.0f / clipvert[i].p[0];
+		float const ooz = 512.0f / vert[i].p[0];
 
-		clipvert[i].x *= ooz;
-		clipvert[i].y *= ooz;
-		clipvert[i].x += 200.5f;
-		clipvert[i].y += 128.5f;
+		vert[i].x *= ooz;
+		vert[i].y *= ooz;
+		vert[i].x += 200.5f;
+		vert[i].y += 128.5f;
 
-		maxx = std::max(maxx, clipvert[i].x);
-		maxy = std::max(maxy, clipvert[i].y);
+		maxx = std::max(maxx, vert[i].x);
+		maxy = std::max(maxy, vert[i].y);
 
 #if (VERBOSE & LOG_QUAD)
 		if (logit)
-			m_state.logerror("\t\t\tTranslated=(%f,%f,%f)\n", (double) clipvert[i].x, (double) clipvert[i].y, (double) clipvert[i].p[0]);
+			m_state.logerror("\t\t\tTranslated=(%f,%f,%f)\n", (double) vert[i].x, (double) vert[i].y, (double) vert[i].p[0]);
 #endif
 	}
-	for (uint32_t i = 0; i < numverts; i++)
+	for (uint32_t i = 0; i < 4; i++)
 	{
-		if (clipvert[i].x == maxx)
-			clipvert[i].x += 0.0005f;
-		if (clipvert[i].y == maxy)
-			clipvert[i].y += 0.0005f;
+		if (vert[i].x == maxx)
+			vert[i].x += 0.0005f;
+		if (vert[i].y == maxy)
+			vert[i].y += 0.0005f;
 	}
 
 	mz_poly_extra_data& extra = m_state.m_poly->object_data().next();
@@ -1238,24 +1241,7 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	extra.transcolor = ((ctrl_word >> 16) & 1) ? 0 : 0x100;
 	extra.palbase = m_state.waveram0_ptr_from_block_addr(m_state.m_zeus_palbase);
 
-	// Near-plane clipping can turn a quad into three to six vertices. Submit
-	// exactly that many: a fourth vertex is uninitialized for a clipped triangle.
-	const render_delegate callback(&midzeus_renderer::render_poly, this);
-	switch (numverts)
-	{
-		case 3:
-			m_state.m_poly->render_polygon<3, 4>(m_state.m_zeus_cliprect, callback, clipvert);
-			break;
-		case 4:
-			m_state.m_poly->render_polygon<4, 4>(m_state.m_zeus_cliprect, callback, clipvert);
-			break;
-		case 5:
-			m_state.m_poly->render_polygon<5, 4>(m_state.m_zeus_cliprect, callback, clipvert);
-			break;
-		case 6:
-			m_state.m_poly->render_polygon<6, 4>(m_state.m_zeus_cliprect, callback, clipvert);
-			break;
-	}
+	m_state.m_poly->render_polygon<4, 4>(m_state.m_zeus_cliprect, render_delegate(&midzeus_renderer::render_poly, this), vert);
 }
 
 void midzeus_renderer::zeus_draw_solid_quad(const rectangle& rect, const vertex_t *vert)
