@@ -12,6 +12,7 @@
 #include "input.h" // for video debug keys
 #include "video/rgbutil.h"
 
+#include "corefloat.h"
 #include "endianness.h"
 
 #include <algorithm>
@@ -1078,6 +1079,12 @@ uint32_t midzeus_renderer::zeus_light_intensity(int32_t nx, int32_t ny, int32_t 
 }
 
 
+// reciprocals keep 20 significant bits
+constexpr double reciprocal(double value)
+{
+	return u2d(d2u(1.0 / value) & ~util::make_bitmask<uint64_t>(33));
+}
+
 // leftmost and rightmost edge crossings of scanline y, with values interpolated along the edge
 static bool quad_crossings(const poly_vertex *vert, int y, poly_vertex &left, poly_vertex &right)
 {
@@ -1192,10 +1199,10 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 	double area = 0.0;
 	for (uint32_t i = 0; i < 4; i++)
 	{
-		double const z = vert[i].p[0];
+		double const ooz = 512.0 * reciprocal(vert[i].p[0]);
 
-		vert[i].x = floor(vert[i].x * 512.0 / z * xunits + xorigin) / xunits;
-		vert[i].y = floor(vert[i].y * 512.0 / z + yorigin);
+		vert[i].x = floor(vert[i].x * ooz * xunits + xorigin) / xunits;
+		vert[i].y = floor(vert[i].y * ooz + yorigin);
 
 #if (VERBOSE & LOG_QUAD)
 		if (logit)
