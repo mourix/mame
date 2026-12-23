@@ -15,6 +15,7 @@
 #include "endianness.h"
 
 #include <algorithm>
+#include <cmath>
 
 
 #define LOG_ZEUS    (1U << 1)
@@ -1114,14 +1115,9 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 		uint8_t const u = iuvz >> 16;
 		uint8_t const v = iuvz >> 24;
 
-		int64_t x = (int64_t)(xo * zeus_matrix[0][0]) + (int64_t)(yo * zeus_matrix[0][1]) + (int64_t)(zo * zeus_matrix[0][2]) + zeus_point[0];
-		int64_t y = (int64_t)(xo * zeus_matrix[1][0]) + (int64_t)(yo * zeus_matrix[1][1]) + (int64_t)(zo * zeus_matrix[1][2]) + zeus_point[1];
-		int64_t z = (int64_t)(xo * zeus_matrix[2][0]) + (int64_t)(yo * zeus_matrix[2][1]) + (int64_t)(zo * zeus_matrix[2][2]) + zeus_point[2];
-
-		// Rounding hack
-		x = (x + 0x00004000) & ~0x00007fffULL;
-		y = (y + 0x00004000) & ~0x00007fffULL;
-		z = (z + 0x00004000) & ~0x00007fffULL;
+		int64_t const x = int64_t(xo * zeus_matrix[0][0]) + int64_t(yo * zeus_matrix[0][1]) + int64_t(zo * zeus_matrix[0][2]) + zeus_point[0];
+		int64_t const y = int64_t(xo * zeus_matrix[1][0]) + int64_t(yo * zeus_matrix[1][1]) + int64_t(zo * zeus_matrix[1][2]) + zeus_point[1];
+		int64_t const z = int64_t(xo * zeus_matrix[2][0]) + int64_t(yo * zeus_matrix[2][1]) + int64_t(zo * zeus_matrix[2][2]) + zeus_point[2];
 
 		vert[i].x = x;
 		vert[i].y = y;
@@ -1159,16 +1155,22 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 			return;
 	}
 
+	// regs 0x78 and 0x7a are the screen origin; y is a whole line and x a whole pixel, or sixteenths while reg 0x04 bit 2 is set
+	bool const subpixel = BIT(m_state.m_zeusbase[0x04], 2);
+	double const xunits = subpixel ? 16.0 : 1.0;
+	// whole-pixel x is one column right of reg 0x78; guess
+	double const xorigin = int32_t(m_state.m_zeusbase[0x78]) + (subpixel ? 0 : 1);
+	double const yorigin = int32_t(m_state.m_zeusbase[0x7a]) / 65536.0;
+
 	float maxx = -1000.0f, maxy = -1000.0f;
 	double area = 0.0;
 	for (uint32_t i = 0; i < 4; i++)
 	{
-		float const ooz = 512.0f / vert[i].p[0];
+		double const z = vert[i].p[0];
 
-		vert[i].x *= ooz;
-		vert[i].y *= ooz;
-		vert[i].x += 200.5f;
-		vert[i].y += 128.5f;
+		// a whole coordinate names a pixel, which the rasterizer samples at its center
+		vert[i].x = floor(vert[i].x * 512.0 / z * xunits + xorigin) / xunits + (subpixel ? 0.0 : 0.5);
+		vert[i].y = floor(vert[i].y * 512.0 / z + yorigin) + 0.5;
 
 		maxx = std::max(maxx, vert[i].x);
 		maxy = std::max(maxy, vert[i].y);
