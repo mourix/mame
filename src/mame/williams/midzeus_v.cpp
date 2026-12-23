@@ -14,6 +14,8 @@
 
 #include "endianness.h"
 
+#include <algorithm>
+
 
 #define LOG_ZEUS    (1U << 1)
 #define LOG_PTR     (1U << 2)
@@ -52,6 +54,7 @@ static constexpr bool DEBUG_KEYS = false;
 
 static constexpr uint32_t WAVERAM0_WIDTH  = 512;
 static constexpr uint32_t WAVERAM0_HEIGHT = 2048;
+static constexpr uint32_t WAVERAM0_BYTES  = WAVERAM0_WIDTH * WAVERAM0_HEIGHT * 8;
 
 static constexpr uint32_t WAVERAM1_WIDTH  = 512;
 static constexpr uint32_t WAVERAM1_HEIGHT = 512;
@@ -118,10 +121,15 @@ static inline uint8_t get_texel_alt_8bit(const void *base, int y, int x, int wid
  *
  *************************************/
 
-inline void *midzeus_state::waveram0_ptr_from_block_addr(uint32_t addr)
+inline uint32_t midzeus_state::waveram0_offset_from_block_addr(uint32_t addr)
 {
 	uint32_t const blocknum = (addr % WAVERAM0_WIDTH) + ((addr >> 12) % WAVERAM0_HEIGHT) * WAVERAM0_WIDTH;
-	return WAVERAM_BLOCK0(blocknum);
+	return blocknum * 8;
+}
+
+inline void *midzeus_state::waveram0_ptr_from_block_addr(uint32_t addr)
+{
+	return WAVERAM_BLOCK0(waveram0_offset_from_block_addr(addr) / 8);
 }
 
 inline void *midzeus_state::waveram0_ptr_from_expanded_addr(uint32_t addr)
@@ -257,6 +265,7 @@ void midzeus_state::video_start()
 	save_item(NAME(m_zeus_point));
 	save_item(NAME(m_zeus_light));
 	save_item(NAME(m_zeus_palbase));
+	save_item(NAME(m_zeus_lightbase));
 	save_item(NAME(m_zeus_objdata));
 	save_item(NAME(m_zeus_cliprect.min_x));
 	save_item(NAME(m_zeus_cliprect.max_x));
@@ -457,16 +466,17 @@ void midzeus_state::zeus_pointer_w(uint32_t which, uint32_t data, bool logit)
 			m_zeus_palbase = data;
 			break;
 
+		// light table; top byte is its length in 64-bit words, minus one
+		case 0x00c0f0:
 		case 0x02c0f0:
 			if (logit)
-				LOGPTR(" -- setptr(unkbase)\n");
-			m_zeus_unkbase = data;
+				LOGPTR(" -- setptr(lightbase)\n");
+			m_zeus_lightbase = data;
 			break;
 
 
 		// case 0x004040: -- set via FIFO command in mk4 (len=02)
 
-		// case 0x02c0f0: -- set in model data in mk4 (len=0f)
 		// case 0x03c0f0: -- set via FIFO command in mk4 (len=00)
 
 		// case 0x02c0e7: -- set via FIFO command in mk4 (len=08)
@@ -1059,6 +1069,22 @@ void midzeus_state::zeus_draw_model(uint32_t texdata, bool logit)
  *
  *************************************/
 
+// the table is 8-bit intensities indexed by the rotated normal dotted with the light vector;
+// a normal of 256, a matrix of 0x4000 and a light of 1024 reach 64 entries, and the index wraps
+uint32_t midzeus_renderer::zeus_light_intensity(int32_t nx, int32_t ny, int32_t nz) const
+{
+	int16_t const (*m)[3] = m_state.m_zeus_matrix;
+	int16_t const *const lv = m_state.m_zeus_light;
+	int64_t dot = 0;
+	for (int i = 0; i < 3; i++)
+		dot += int64_t(nx * m[i][0] + ny * m[i][1] + nz * m[i][2]) * lv[i];
+
+	int const entries = ((m_state.m_zeus_lightbase >> 24) + 1) * 8;
+	uint32_t const byteoffs = m_state.waveram0_offset_from_block_addr(m_state.m_zeus_lightbase) + ((dot >> 26) & (entries - 1));
+	return WAVERAM_READ8(m_state.m_waveram[0].get(), byteoffs % WAVERAM0_BYTES) << 8;
+}
+
+
 void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, uint32_t texdata, bool logit)
 {
 	poly_vertex clipvert[8];
@@ -1116,23 +1142,20 @@ void midzeus_renderer::zeus_draw_quad(int long_fmt, const uint32_t *databuffer, 
 				return;
 		}
 
-		if (long_fmt)
-		{
-#if 0
-			// TODO: Lighting
-			uint32_t inormal = databuffer[10 + i];
-			int32_t xn = util::sext((inormal >>  0) & 0x3ff, 10);
-			int32_t yn = util::sext((inormal >> 10) & 0x3ff, 10);
-			int32_t zn = util::sext((inormal >> 20) & 0x3ff, 10);
-#endif
-		}
-
 		vert[i].x = x;
 		vert[i].y = y;
 		vert[i].p[0] = z;
 		vert[i].p[1] = u << ushift;
 		vert[i].p[2] = v << vshift;
-		vert[i].p[3] = 0xffff;
+		if (long_fmt)
+		{
+			uint32_t const inormal = databuffer[10 + i];
+			vert[i].p[3] = zeus_light_intensity(util::sext(inormal, 10), util::sext(inormal >> 10, 10), util::sext(inormal >> 20, 10));
+		}
+		else
+		{
+			vert[i].p[3] = 0xffff;
+		}
 
 #if (VERBOSE & LOG_QUAD)
 		if (logit)
@@ -1305,7 +1328,9 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 		if (depth > 0x7fff)
 			depth = 0x7fff;
 
-		uint32_t i8 = curi >> 8;
+		// light in 12.20 is b * b / 0x8000, or b / 0x80 under OPAQUE3
+		uint32_t const lbyte = curi >> 8;
+		uint32_t const light = (object.blend == BLEND_OPAQUE3) ? (lbyte << 13) : ((lbyte * lbyte) << 5);
 
 		bool depth_pass;
 
@@ -1404,17 +1429,17 @@ void midzeus_renderer::render_poly(int32_t scanline, const extent_t& extent, con
 
 					case BLEND_OPAQUE2:
 					{
-						outr = (srcr * i8) >> 8;
-						outg = (srcg * i8) >> 8;
-						outb = (srcb * i8) >> 8;
+						outr = (srcr * light) >> 20;
+						outg = (srcg * light) >> 20;
+						outb = (srcb * light) >> 20;
 						break;
 					}
 
 					case BLEND_OPAQUE3:
 					{
-						outr = (srcr * i8) >> 8;
-						outg = (srcg * i8) >> 8;
-						outb = (srcb * i8) >> 8;
+						outr = (srcr * light) >> 20;
+						outg = (srcg * light) >> 20;
+						outb = (srcb * light) >> 20;
 						break;
 					}
 

@@ -58,6 +58,8 @@ public:
 	void zeus_draw_solid_quad(const rectangle& rect, const vertex_t* vert);
 
 private:
+	uint32_t zeus_light_intensity(int32_t nx, int32_t ny, int32_t nz) const;
+
 	midzeus_state& m_state;
 };
 
@@ -140,6 +142,7 @@ private:
 	void log_fifo_command(const uint32_t *data, int numwords, const char *suffix);
 	void log_waveram(uint32_t length_and_base);
 
+	uint32_t waveram0_offset_from_block_addr(uint32_t addr);
 	void *waveram0_ptr_from_block_addr(uint32_t addr);
 	void *waveram0_ptr_from_expanded_addr(uint32_t addr);
 	void *waveram1_ptr_from_expanded_addr(uint32_t addr);
@@ -159,7 +162,7 @@ private:
 	int16_t     m_zeus_light[3]{};
 	void *      m_zeus_renderbase = 0;
 	uint32_t    m_zeus_palbase = 0;
-	uint32_t    m_zeus_unkbase = 0;
+	uint32_t    m_zeus_lightbase = 0;
 	int         m_zeus_enable_logging = 0;
 	uint32_t    m_zeus_objdata = 0;
 	rectangle   m_zeus_cliprect;
