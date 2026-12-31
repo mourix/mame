@@ -1511,11 +1511,9 @@ void zeus2_renderer::zeus2_draw_mesh_vertex(const uint32_t *databuffer, uint32_t
 
 void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t texdata, int logit)
 {
-	// clip polygons that straddle the near plane
-	float clipVal = reinterpret_cast<float&>(m_state->m_zeusbase[0x78]);
-	vertex_t clipvert[8];
-	numverts = zclip_if_less<4>(numverts, vert, clipvert, clipVal);
-	if (numverts < 3)
+	// a polygon is dropped when all of it is nearer than reg 0x78, and is not clipped otherwise
+	float const nearz = reinterpret_cast<float&>(m_state->m_zeusbase[0x78]);
+	if (std::all_of(vert, vert + numverts, [nearz] (const vertex_t &v) { return v.p[0] < nearz; }))
 		return;
 
 	float xOrigin = reinterpret_cast<float&>(m_state->m_zeusbase[0x6a]);
@@ -1530,28 +1528,28 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	float oozBase = 1 << m_state->m_zeusbase[0x6c];
 	for (int i = 0; i < numverts; i++)
 	{
-		if (clipvert[i].p[0] < 0)
-			clipvert[i].p[0] = 0.0f;
+		// a vertex behind the eye is projected from z 0
+		vert[i].p[0] = std::max(vert[i].p[0], 0.0f);
 
-		float ooz = oozBase / (clipvert[i].p[0] + zRound);
+		float ooz = oozBase / (vert[i].p[0] + zRound);
 
-		clipvert[i].x *= ooz;
-		clipvert[i].y *= ooz;
+		vert[i].x *= ooz;
+		vert[i].y *= ooz;
 		// Perspective-correct texturing: carry u/z, v/z and 1/z for the per-pixel divide.
-		clipvert[i].p[1] *= ooz;
-		clipvert[i].p[2] *= ooz;
-		clipvert[i].p[3] = ooz;
+		vert[i].p[1] *= ooz;
+		vert[i].p[2] *= ooz;
+		vert[i].p[3] = ooz;
 
-		clipvert[i].x += xOrigin;
-		clipvert[i].y += yOrigin;
+		vert[i].x += xOrigin;
+		vert[i].y += yOrigin;
 		// 12.12
-		clipvert[i].p[0] = 4096.0f * (clipvert[i].p[0] + zOffset);
+		vert[i].p[0] = 4096.0f * (vert[i].p[0] + zOffset);
 
 		if (LOG_VERTEX && logit)
-			m_state->logerror("\t\t\tTranslated=(%f,%f, %f) scale = %f\n", clipvert[i].x, clipvert[i].y, clipvert[i].p[0], ooz);
+			m_state->logerror("\t\t\tTranslated=(%f,%f, %f) scale = %f\n", vert[i].x, vert[i].y, vert[i].p[0], ooz);
 	}
 	// cull back faces by their projected winding
-	float const slowHSR = ((clipvert[0].y - clipvert[1].y) * (clipvert[1].x - clipvert[2].x) - (clipvert[0].x - clipvert[1].x) * (clipvert[1].y - clipvert[2].y));
+	float const slowHSR = ((vert[0].y - vert[1].y) * (vert[1].x - vert[2].x) - (vert[0].x - vert[1].x) * (vert[1].y - vert[2].y));
 	if (slowHSR >= 0)
 		return;
 
@@ -1611,7 +1609,7 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		break;
 	}
 
-	render_triangle_fan<4>(m_state->zeus_cliprect, callback, numverts, clipvert);
+	render_triangle_fan<4>(m_state->zeus_cliprect, callback, numverts, vert);
 }
 
 
