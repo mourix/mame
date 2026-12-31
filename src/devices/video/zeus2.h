@@ -71,7 +71,6 @@ struct zeus2_poly_extra_data
 	int32_t         depth_bias;         // 12.16
 	bool            depth_test_enable;
 	bool            depth_write_enable;
-	bool            depth_clear_enable;
 	bool            depth_at_center;
 	bool            point_sample;
 	bool            key_shade;
@@ -157,6 +156,7 @@ public:
 		bool depth_offset = false;   // thegrid adds the third word of the light vector to the depth
 		bool limit_y = false;
 		bool exact_slopes = false;   // edge slopes take y before it is rounded
+		bool far_depth = false;   // the depth is a constant 4095.9375
 	};
 	ucode_traits m_ucodeTraits;
 	uint32_t m_curPalTableSrc;

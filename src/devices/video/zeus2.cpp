@@ -906,6 +906,7 @@ void zeus2_device::update_ucode_traits()
 	m_ucodeTraits.depth_offset = grid && (m_curUCodeSrc == 0x15d || m_curUCodeSrc == 0x1d5);
 	m_ucodeTraits.limit_y = grid && m_curUCodeSrc == 0x0b3;
 	m_ucodeTraits.exact_slopes = grid && (m_curUCodeSrc == 0x0b3 || m_curUCodeSrc == 0x266);
+	m_ucodeTraits.far_depth = m_system == CRUSNEXO && m_curUCodeSrc == 0x324;
 }
 
 /*************************************
@@ -1589,7 +1590,8 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 		if (traits.limit_y)
 			vert[i].y = std::max(vert[i].y, -50.0f);
 		// depth is eye z in 12.16; depth, u and v are linear in screen space
-		vert[i].p[0] = float(0x1000 << zeus2_device::DEPTH_EXTRA_BITS) * (vert[i].p[0] + zOffset);
+		float const depth = traits.far_depth ? 4095.9375f : (vert[i].p[0] + zOffset);
+		vert[i].p[0] = float(0x1000 << zeus2_device::DEPTH_EXTRA_BITS) * depth;
 
 		if (LOG_VERTEX && logit)
 			m_state->logerror("\t\t\tTranslated=(%f,%f, %f) scale = %f\n", vert[i].x, vert[i].y, vert[i].p[0], ooz);
@@ -1638,7 +1640,6 @@ void zeus2_renderer::zeus2_render_poly(vertex_t *vert, int numverts, uint32_t te
 	// reg 0x14 bit 5 disables the depth test and bit 6 depth writes
 	extra.depth_test_enable = !(m_state->m_renderRegs[0x14] & 0x000020);
 	extra.depth_write_enable = !(m_state->m_renderRegs[0x14] & 0x000040);
-	extra.depth_clear_enable = (m_state->m_renderRegs[0x14] & 0x000c00);
 	extra.depth_at_center = BIT(m_state->m_renderRegs[0x14], 14);
 	// reg 0x40 bit 17 turns the pixel ALU on
 	// bits 8-15 pick the destination factor, 0x02 for reg 0x0d
@@ -1759,7 +1760,6 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 	uint32_t addr = object.frame_base + (scanline << object.frame_shift);
 	int32_t *depthptr = &m_state->m_frameDepth[addr];
 	uint32_t *colorptr = &m_state->m_frameColor[addr];
-	int32_t curDepthVal, cmpDepthVal;
 
 	if (extent.startx >= extent.stopx)
 		return;
@@ -1779,23 +1779,13 @@ void zeus2_renderer::render_poly_8bit(int32_t scanline, const extent_t &extent, 
 		const double z = l.z + (x - zfirst) * step * (double(r.z) - l.z);
 		const float curu_f = float(l.u + t * (double(r.u) - l.u)) - half;
 		const float curv_f = float(l.v + t * (double(r.v) - l.v)) - half;
-		const int32_t curz = int32_t(std::clamp(z, -1e9, 1e9));     // leaves room for depth_bias
+		const int32_t curz = int32_t(std::clamp(z, -1e9, 1e9));
 		const int32_t curu = int32_t(curu_f);
 		const int32_t curv = int32_t(curv_f);
 
-		if (object.depth_clear_enable)
-		{
-			curDepthVal = cmpDepthVal = 0xffffff << zeus2_device::DEPTH_EXTRA_BITS;
-		}
-		else
-		{
-			curDepthVal = std::max(curz, 0);
-			cmpDepthVal = std::max(curz + object.depth_bias, 0);
-		}
-		bool depth_pass = true;
-		if (object.depth_test_enable && cmpDepthVal > depthptr[x])
-			depth_pass = false;
-		if (depth_pass)
+		// depth has 12 integer bits and wraps, so a negative one lands at the far end
+		const int32_t curDepthVal = curz & ((0x1000000 << zeus2_device::DEPTH_EXTRA_BITS) - 1);
+		if (!object.depth_test_enable || std::max(curDepthVal + object.depth_bias, 0) <= depthptr[x])
 		{
 			int u0 = (curu >> 8);
 			const int v0 = (curv >> 8);
