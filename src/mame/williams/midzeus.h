@@ -96,6 +96,7 @@ protected:
 	void cmos_protect_w(uint32_t data);
 	uint32_t disk_asic_jr_r(offs_t offset);
 	void disk_asic_jr_w(offs_t offset, uint32_t data);
+	uint32_t tms320c32_timer_count(int which) const;
 	uint32_t tms320c32_control_r(offs_t offset);
 	void tms320c32_control_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t zeus_r(offs_t offset);

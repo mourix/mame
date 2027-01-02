@@ -240,6 +240,7 @@ void midzeus_state::machine_reset()
 	memcpy(m_ram_base, memregion("maindata")->base(), 0x40000*4);
 	*m_ram_base <<= 1;
 	m_maincpu->reset();
+	std::fill_n(&m_tms320c32_control[0], m_tms320c32_control.length(), 0);
 
 	m_cmos_protected = true;
 	memset(m_disk_asic_jr, 0x0, 0x10 * 4);
@@ -642,17 +643,21 @@ void midzeus2_state::update_firewire_irq()
  *
  *************************************/
 
+uint32_t midzeus_state::tms320c32_timer_count(int which) const
+{
+	// the counter holds while HLD is 0, and runs at H1/2 = CLKIN/4: every game selects the internal clock
+	uint32_t count = m_tms320c32_control[0x24 + 0x10 * which];
+	if (BIT(m_tms320c32_control[0x20 + 0x10 * which], 7))
+		count += m_timer[which]->elapsed().as_ticks(m_maincpu->unscaled_clock() / 4);
+	return count;
+}
+
+
 uint32_t midzeus_state::tms320c32_control_r(offs_t offset)
 {
 	// watch for accesses to the timers
 	if (offset == 0x24 || offset == 0x34)
-	{
-		// CLKSRC in the timer's control register selects the internal clock, H1/2 = CLKIN/4;
-		// the external TCLK rate is unknown, so keep the 100ns the driver has always assumed
-		int const which = (offset >> 4) & 1;
-		uint32_t const rate = BIT(m_tms320c32_control[offset - 4], 9) ? m_maincpu->unscaled_clock() / 4 : 10000000;
-		return m_timer[which]->elapsed().as_ticks(rate);
-	}
+		return tms320c32_timer_count(BIT(offset, 4));
 
 	// log anything else except the memory control register
 	if (!machine().side_effects_disabled())
@@ -667,20 +672,21 @@ uint32_t midzeus_state::tms320c32_control_r(offs_t offset)
 
 void midzeus_state::tms320c32_control_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
+	// watch for accesses to the timers
+	bool const timer_access = (offset & ~0x14) == 0x20;
+	if (timer_access)
+	{
+		// the count carries on from its value here; GO with HLD high restarts it from 0
+		bool const restart = !BIT(offset, 2) && (data & 0xc0) == 0xc0;
+		int const which = BIT(offset, 4);
+		m_tms320c32_control[offset | 4] = restart ? 0 : tms320c32_timer_count(which);
+		m_timer[which]->adjust(attotime::never);
+	}
+
 	COMBINE_DATA(&m_tms320c32_control[offset]);
 
-	// ignore changes to the memory control register
-	if (offset == 0x64)
-		;
-
-	// watch for accesses to the timers
-	else if (offset == 0x20 || offset == 0x30)
-	{
-		int const which = (offset >> 4) & 1;
-		if (data & 0x40)
-			m_timer[which]->adjust(attotime::never);
-	}
-	else
+	// log anything else except the memory control register
+	if (!timer_access && offset != 0x64)
 		LOGMASKED(LOG_TMS320C32, "%06X:tms320c32_control_w(%02X) = %08X\n", m_maincpu->pc(), offset, data);
 }
 
