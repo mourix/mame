@@ -760,11 +760,17 @@ void zeus2_device::zeus2_register_update(offs_t offset, uint32_t oldval, int log
 				}
 				if (logit)
 					logerror(" -- Clearing buffer: numPixels: %08X addr: %08X reg51: %08X", numPixels, addr, m_zeusbase[0x51]);
+				// SGRAM block write: the data registers enable the columns, and 0 keeps their contents
+				bool const clear_color = m_zeusbase[0x58] != 0;
+				bool const clear_depth = m_zeusbase[BIT(m_zeusbase[0x5e], 5) ? 0x59 : 0x5a] != 0;
 				poly->wait("FRAME_CLEAR");
 				for (int count = 0; count < numPixels; count++) {
-					// Crusn wraps the frame buffer during fill so need to mask address
-					m_frameColor[(addr + count) & (WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2 - 1)] = m_fill_color;
-					m_frameDepth[(addr + count) & (WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2 - 1)] = m_fill_depth << DEPTH_EXTRA_BITS;
+					// crusnexo's fill wraps around the frame buffer
+					uint32_t const pixel = (addr + count) & (WAVERAM1_WIDTH * WAVERAM1_HEIGHT * 2 - 1);
+					if (clear_color)
+						m_frameColor[pixel] = m_fill_color;
+					if (clear_depth)
+						m_frameDepth[pixel] = m_fill_depth << DEPTH_EXTRA_BITS;
 				}
 			}
 			break;
